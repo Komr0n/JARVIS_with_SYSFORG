@@ -24,6 +24,7 @@
 | `hound` | Apache-2.0 | [ruuda/hound](https://github.com/ruuda/hound) | Чтение и запись WAV аудио файлов в 16 кГц |
 | `genai` v0.2.4 | MIT / Apache-2.0 | [jeremychone/rust-genai](https://github.com/jeremychone/rust-genai) | Универсальный роутер LLM провайдеров (Ollama, Gemini, OpenAI, Claude, Groq) |
 | `regex` v1.13 | MIT / Apache-2.0 | [rust-lang/regex](https://github.com/rust-lang/regex) | Санитизация и фильтрация конфиденциальных путей и секретов перед отправкой в облако |
+| `trash` v5.2 | MIT / Apache-2.0 | [Byron/trash-rs](https://github.com/Byron/trash-rs) | Безопасное перемещение файлов в Корзину Windows (Recycle Bin) |
 
 ---
 

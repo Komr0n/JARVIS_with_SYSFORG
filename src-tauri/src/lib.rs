@@ -37,6 +37,14 @@ use jarvis::agent::{
     agent_get_whitelisted_apps,
     agent_list_mcp_tools,
     agent_register_mcp_server,
+    // Stage 4: SysForge Agent Tools
+    agent_analyze_disk,
+    agent_find_duplicates,
+    agent_audit_startup,
+    agent_toggle_startup,
+    agent_optimize_processes,
+    agent_quarantine_process,
+    agent_recycle_file,
 };
 
 use jarvis::intent::{embed_text, match_intent, IntentMatch, PhraseRegistry, SlotSchema};
@@ -3105,6 +3113,14 @@ pub fn run() {
             agent_get_whitelisted_apps,
             agent_list_mcp_tools,
             agent_register_mcp_server,
+            // Stage 4: SysForge Tools
+            agent_analyze_disk,
+            agent_find_duplicates,
+            agent_audit_startup,
+            agent_toggle_startup,
+            agent_optimize_processes,
+            agent_quarantine_process,
+            agent_recycle_file,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

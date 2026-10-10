@@ -169,6 +169,144 @@ pub async fn agent_execute_action(
             }
         }
 
+        "jarvis_analyze_disk" => {
+            let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("C:\\");
+            let depth = args.get("depth").and_then(|v| v.as_u64()).unwrap_or(2) as usize;
+            match super::sysforge_tools::analyze_disk(path, depth) {
+                Ok(res) => {
+                    AUDIT.record(tier, &action, &format!("Analyzed disk at {}", path), &args, false);
+                    let val = serde_json::to_value(&res).map_err(|e| e.to_string())?;
+                    let total_gb = (res.total_bytes as f64) / (1024.0 * 1024.0 * 1024.0);
+                    Ok(ActionExecutionOutcome::Success {
+                        message: format!("Сканирование завершено: найдено {} файлов ({:.2} ГБ). Топ потребителей подготовлен.", res.total_files, total_gb),
+                        data: Some(val),
+                    })
+                }
+                Err(e) => Ok(ActionExecutionOutcome::Denied { reason: e }),
+            }
+        }
+
+        "jarvis_find_duplicates" => {
+            let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("C:\\Users");
+            let min_size_mb = args.get("min_size_mb").and_then(|v| v.as_u64()).unwrap_or(5);
+            match super::sysforge_tools::find_duplicates(path, min_size_mb) {
+                Ok(res) => {
+                    AUDIT.record(tier, &action, &format!("Scanned duplicates in {}", path), &args, false);
+                    let val = serde_json::to_value(&res).map_err(|e| e.to_string())?;
+                    let wasted_mb = (res.total_wasted_bytes as f64) / (1024.0 * 1024.0);
+                    Ok(ActionExecutionOutcome::Success {
+                        message: format!("Поиск дубликатов завершен: {} групп, потрачено впустую {:.1} МБ дискового пространства.", res.groups.len(), wasted_mb),
+                        data: Some(val),
+                    })
+                }
+                Err(e) => Ok(ActionExecutionOutcome::Denied { reason: e }),
+            }
+        }
+
+        "jarvis_audit_startup" => {
+            match super::sysforge_tools::audit_startup() {
+                Ok(res) => {
+                    AUDIT.record(tier, &action, "Audited Windows startup items", &args, false);
+                    let val = serde_json::to_value(&res).map_err(|e| e.to_string())?;
+                    Ok(ActionExecutionOutcome::Success {
+                        message: format!("Аудит автозагрузки: {} активных, {} отключенных элементов.", res.total_enabled, res.total_disabled),
+                        data: Some(val),
+                    })
+                }
+                Err(e) => Ok(ActionExecutionOutcome::Denied { reason: e }),
+            }
+        }
+
+        "jarvis_toggle_startup" => {
+            let item_id = args.get("item_id").and_then(|v| v.as_str()).unwrap_or("");
+            let enable = args.get("enable").and_then(|v| v.as_bool()).unwrap_or(true);
+            match super::sysforge_tools::toggle_startup(item_id, enable) {
+                Ok(_) => {
+                    AUDIT.record(
+                        tier,
+                        &action,
+                        &format!("Toggled startup item '{}' to enable={}", item_id, enable),
+                        &args,
+                        confirmation_token.is_some(),
+                    );
+                    Ok(ActionExecutionOutcome::Success {
+                        message: format!("Элемент автозагрузки '{}' {}", item_id, if enable { "включен" } else { "отключен" }),
+                        data: Some(serde_json::json!({ "item_id": item_id, "enabled": enable })),
+                    })
+                }
+                Err(e) => Ok(ActionExecutionOutcome::Denied { reason: e }),
+            }
+        }
+
+        "jarvis_optimize_processes" => {
+            let dry_run = args.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(true);
+            match super::sysforge_tools::optimize_processes(dry_run) {
+                Ok(res) => {
+                    AUDIT.record(
+                        tier,
+                        &action,
+                        &format!("Process optimization (dry_run={}): {} candidates", dry_run, res.candidates.len()),
+                        &args,
+                        confirmation_token.is_some(),
+                    );
+                    let val = serde_json::to_value(&res).map_err(|e| e.to_string())?;
+                    let ram_mb = (res.total_ram_reclaimable_bytes as f64) / (1024.0 * 1024.0);
+                    let msg = if dry_run {
+                        format!("Превью оптимизации: найдено {} фоновых процессов, возможно освободить {:.1} МБ RAM.", res.candidates.len(), ram_mb)
+                    } else {
+                        format!("Оптимизация выполнена: безопасно помещено в карантин и завершено {} процессов. Освобождено {:.1} МБ RAM.", res.quarantined_count, ram_mb)
+                    };
+                    Ok(ActionExecutionOutcome::Success {
+                        message: msg,
+                        data: Some(val),
+                    })
+                }
+                Err(e) => Ok(ActionExecutionOutcome::Denied { reason: e }),
+            }
+        }
+
+        "jarvis_quarantine_process" => {
+            let pid = args.get("pid").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+            let wait_secs = args.get("wait_seconds").and_then(|v| v.as_u64()).unwrap_or(5);
+            match super::sysforge_tools::quarantine_and_terminate_process(pid, wait_secs) {
+                Ok(msg) => {
+                    AUDIT.record(
+                        tier,
+                        &action,
+                        &format!("Quarantined and terminated PID {}", pid),
+                        &args,
+                        confirmation_token.is_some(),
+                    );
+                    Ok(ActionExecutionOutcome::Success {
+                        message: msg,
+                        data: Some(serde_json::json!({ "pid": pid })),
+                    })
+                }
+                Err(e) => Ok(ActionExecutionOutcome::Denied { reason: e }),
+            }
+        }
+
+        "jarvis_recycle_file" => {
+            let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            let permanent = args.get("permanent").and_then(|v| v.as_bool()).unwrap_or(false);
+            match super::sysforge_tools::recycle_or_delete_file(path, permanent) {
+                Ok(msg) => {
+                    AUDIT.record(
+                        tier,
+                        &action,
+                        &format!("Recycled or deleted: {} (permanent={})", path, permanent),
+                        &args,
+                        confirmation_token.is_some(),
+                    );
+                    Ok(ActionExecutionOutcome::Success {
+                        message: msg,
+                        data: Some(serde_json::json!({ "path": path, "permanent": permanent })),
+                    })
+                }
+                Err(e) => Ok(ActionExecutionOutcome::Denied { reason: e }),
+            }
+        }
+
         _ => {
             // Generic tool dispatch
             AUDIT.record(
@@ -231,5 +369,44 @@ pub fn agent_list_mcp_tools() -> Result<Vec<super::mcp::McpToolDefinition>, Stri
 pub fn agent_register_mcp_server(config: super::mcp::McpServerConfig) -> Result<(), String> {
     MCP.register_server(config);
     Ok(())
+}
+
+#[tauri::command]
+pub fn agent_analyze_disk(path: Option<String>, depth: Option<usize>) -> Result<super::sysforge_tools::DiskAnalysisResult, String> {
+    let p = path.unwrap_or_else(|| "C:\\".to_string());
+    let d = depth.unwrap_or(2);
+    super::sysforge_tools::analyze_disk(&p, d)
+}
+
+#[tauri::command]
+pub fn agent_find_duplicates(path: Option<String>, min_size_mb: Option<u64>) -> Result<super::sysforge_tools::DuplicateScanResult, String> {
+    let p = path.unwrap_or_else(|| "C:\\Users".to_string());
+    let min = min_size_mb.unwrap_or(5);
+    super::sysforge_tools::find_duplicates(&p, min)
+}
+
+#[tauri::command]
+pub fn agent_audit_startup() -> Result<super::sysforge_tools::StartupAuditResult, String> {
+    super::sysforge_tools::audit_startup()
+}
+
+#[tauri::command]
+pub fn agent_toggle_startup(item_id: String, enable: bool) -> Result<(), String> {
+    super::sysforge_tools::toggle_startup(&item_id, enable)
+}
+
+#[tauri::command]
+pub fn agent_optimize_processes(dry_run: Option<bool>) -> Result<super::sysforge_tools::ProcessOptimizationResult, String> {
+    super::sysforge_tools::optimize_processes(dry_run.unwrap_or(true))
+}
+
+#[tauri::command]
+pub fn agent_quarantine_process(pid: u32, wait_seconds: Option<u64>) -> Result<String, String> {
+    super::sysforge_tools::quarantine_and_terminate_process(pid, wait_seconds.unwrap_or(5))
+}
+
+#[tauri::command]
+pub fn agent_recycle_file(path: String, permanent: Option<bool>) -> Result<String, String> {
+    super::sysforge_tools::recycle_or_delete_file(&path, permanent.unwrap_or(false))
 }
 

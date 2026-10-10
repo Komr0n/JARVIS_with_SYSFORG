@@ -260,6 +260,98 @@ export const JARVIS_TOOLS: JarvisTool[] = [
     },
   },
 
+  // ── Stage 4: SysForge System Toolkit ──────────────────────────────────────
+  {
+    name: 'jarvis_analyze_disk',
+    description: 'Проанализировать использование диска, найти топ-10 самых тяжелых файлов и статистику расширений',
+    safetyLevel: 'safe',
+    requiresAudit: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Путь для сканирования (по умолчанию C:\\)' },
+        depth: { type: 'number', description: 'Глубина сканирования папок (по умолчанию 2)' },
+      },
+    },
+  },
+  {
+    name: 'jarvis_find_duplicates',
+    description: 'Найти дубликаты файлов с помощью потокового хеширования BLAKE3 (размер -> префикс -> полный хеш)',
+    safetyLevel: 'safe',
+    requiresAudit: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Папка для поиска (например, Downloads или Documents)' },
+        min_size_mb: { type: 'number', description: 'Минимальный размер файла в МБ (по умолчанию 5)' },
+      },
+    },
+  },
+  {
+    name: 'jarvis_audit_startup',
+    description: 'Провести полный аудит элементов автозагрузки Windows (реестр HKCU/HKLM, папки автозагрузки)',
+    safetyLevel: 'safe',
+    requiresAudit: false,
+    parameters: {
+      type: 'object',
+      properties: {},
+    },
+  },
+  {
+    name: 'jarvis_toggle_startup',
+    description: 'Включить или отключить программу из автозагрузки Windows',
+    safetyLevel: 'requires_confirmation',
+    requiresAudit: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        item_id: { type: 'string', description: 'Идентификатор элемента автозагрузки' },
+        enable: { type: 'boolean', description: 'true для включения, false для отключения' },
+      },
+      required: ['item_id', 'enable'],
+    },
+  },
+  {
+    name: 'jarvis_optimize_processes',
+    description: 'Анализ фоновых процессов, выявление утечек RAM/CPU с превью Explain-Before-Action',
+    safetyLevel: 'safe',
+    requiresAudit: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        dry_run: { type: 'boolean', description: 'true для режима превью без остановки процессов, false для оптимизации' },
+      },
+    },
+  },
+  {
+    name: 'jarvis_quarantine_process',
+    description: 'Безопасное помещение процесса в карантин (IDLE priority, пауза 5с, завершение)',
+    safetyLevel: 'requires_confirmation',
+    requiresAudit: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        pid: { type: 'number', description: 'PID процесса для карантина' },
+        wait_seconds: { type: 'number', description: 'Время выдержки в карантине перед остановкой (по умолчанию 5)' },
+      },
+      required: ['pid'],
+    },
+  },
+  {
+    name: 'jarvis_recycle_file',
+    description: 'Безопасное перемещение файла в Корзину Windows (или безвозвратное удаление с T3-подтверждением)',
+    safetyLevel: 'requires_confirmation',
+    requiresAudit: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Путь к файлу или папке' },
+        permanent: { type: 'boolean', description: 'false для Корзины Windows, true для безвозвратного удаления (T3)' },
+      },
+      required: ['path'],
+    },
+  },
+
   // ── Skill operations ──────────────────────────────────────────────────────
   {
     name: 'load_skill',

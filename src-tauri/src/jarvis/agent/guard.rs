@@ -55,6 +55,25 @@ impl SecurityGuard {
     pub fn classify_action(action: &str, args: &serde_json::Value) -> SecurityTier {
         let act = action.to_lowercase();
 
+        // ── SysForge specific tools ──────────────────────────────────────────
+        if act == "jarvis_analyze_disk" || act == "jarvis_find_duplicates" || act == "jarvis_audit_startup" {
+            return SecurityTier::T0;
+        }
+        if act == "jarvis_optimize_processes" {
+            let dry_run = args.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(true);
+            return if dry_run { SecurityTier::T0 } else { SecurityTier::T3 };
+        }
+        if act == "jarvis_quarantine_process" {
+            return SecurityTier::T3;
+        }
+        if act == "jarvis_toggle_startup" {
+            return SecurityTier::T2;
+        }
+        if act == "jarvis_recycle_file" {
+            let permanent = args.get("permanent").and_then(|v| v.as_bool()).unwrap_or(false);
+            return if permanent { SecurityTier::T3 } else { SecurityTier::T2 };
+        }
+
         // ── T3: Destructive / Process termination / Registry / Root delete ──────
         if act.contains("delete") || act.contains("remove") || act.contains("unlink")
             || act.contains("kill_process") || act.contains("terminate")

@@ -273,14 +273,149 @@ async function dispatchToolCall(toolName: string, args: Record<string, unknown>)
       return { success: false, message: 'kill_process доступен только в Tauri-режиме.' };
     }
 
-    case 'delete_file': {
+    case 'delete_file':
+    case 'jarvis_recycle_file': {
       const path = args.path as string;
+      const permanent = Boolean(args.permanent);
       if (isTauri) {
-        const { remove } = await import('@tauri-apps/plugin-fs');
-        await remove(path);
-        return { success: true, message: `Файл удалён: ${path}` };
+        const { invoke } = await import('@tauri-apps/api/core');
+        try {
+          const res = await invoke<string>('agent_recycle_file', { path, permanent });
+          return { success: true, message: res };
+        } catch (e) {
+          return { success: false, message: `Ошибка удаления: ${(e as Error).message}` };
+        }
       }
-      return { success: false, message: 'delete_file доступен только в Tauri-режиме.' };
+      return { success: false, message: 'Удаление файлов доступно только в настольной версии.' };
+    }
+
+    case 'jarvis_analyze_disk': {
+      const path = (args.path as string) || 'C:\\';
+      const depth = Number(args.depth) || 2;
+      if (isTauri) {
+        const { invoke } = await import('@tauri-apps/api/core');
+        try {
+          const data = await invoke<any>('agent_analyze_disk', { path, depth });
+          const totalGb = (data.total_bytes / (1024 ** 3)).toFixed(2);
+          const topList = (data.top_consumers || [])
+            .slice(0, 5)
+            .map((c: any) => `• ${c.name} (${formatBytes(c.size_bytes)})`)
+            .join('\n');
+          return {
+            success: true,
+            data,
+            message: `Анализ диска ${path}: всего ${data.total_files} файлов (${totalGb} ГБ).\nТоп файлов:\n${topList}`,
+          };
+        } catch (e) {
+          return { success: false, message: `Ошибка анализа диска: ${(e as Error).message}` };
+        }
+      }
+      return { success: true, message: 'Анализ диска доступен в настольном режиме.' };
+    }
+
+    case 'jarvis_find_duplicates': {
+      const path = (args.path as string) || 'C:\\Users';
+      const minSizeMb = Number(args.min_size_mb) || 5;
+      if (isTauri) {
+        const { invoke } = await import('@tauri-apps/api/core');
+        try {
+          const data = await invoke<any>('agent_find_duplicates', { path, minSizeMb });
+          const wastedMb = (data.total_wasted_bytes / (1024 * 1024)).toFixed(1);
+          return {
+            success: true,
+            data,
+            message: `Найдено ${data.groups?.length || 0} групп дубликатов (${data.total_duplicate_files || 0} копий). Занимают впустую ${wastedMb} МБ.`,
+          };
+        } catch (e) {
+          return { success: false, message: `Ошибка поиска дубликатов: ${(e as Error).message}` };
+        }
+      }
+      return { success: true, message: 'Поиск дубликатов доступен в настольном режиме.' };
+    }
+
+    case 'jarvis_audit_startup': {
+      if (isTauri) {
+        const { invoke } = await import('@tauri-apps/api/core');
+        try {
+          const data = await invoke<any>('agent_audit_startup');
+          const top = (data.items || [])
+            .slice(0, 8)
+            .map((i: any) => `• [${i.enabled ? 'ВКЛ' : 'ВЫКЛ'}] ${i.name} (влияние: ${i.impact})`)
+            .join('\n');
+          return {
+            success: true,
+            data,
+            message: `Аудит автозагрузки Windows: ${data.total_enabled} активных, ${data.total_disabled} отключенных.\n${top}`,
+          };
+        } catch (e) {
+          return { success: false, message: `Ошибка аудита автозагрузки: ${(e as Error).message}` };
+        }
+      }
+      return { success: true, message: 'Аудит автозагрузки доступен в настольном режиме.' };
+    }
+
+    case 'jarvis_toggle_startup': {
+      const itemId = args.item_id as string;
+      const enable = Boolean(args.enable);
+      if (isTauri) {
+        const { invoke } = await import('@tauri-apps/api/core');
+        try {
+          await invoke('agent_toggle_startup', { itemId, enable });
+          return {
+            success: true,
+            message: `Элемент автозагрузки "${itemId}" успешно ${enable ? 'включен' : 'отключен'}.`,
+          };
+        } catch (e) {
+          return { success: false, message: `Ошибка изменения автозагрузки: ${(e as Error).message}` };
+        }
+      }
+      return { success: false, message: 'Управление автозагрузкой доступно только в настольном режиме.' };
+    }
+
+    case 'jarvis_optimize_processes': {
+      const dryRun = args.dry_run !== undefined ? Boolean(args.dry_run) : true;
+      if (isTauri) {
+        const { invoke } = await import('@tauri-apps/api/core');
+        try {
+          const data = await invoke<any>('agent_optimize_processes', { dryRun });
+          const ramMb = (data.total_ram_reclaimable_bytes / (1024 * 1024)).toFixed(1);
+          if (dryRun) {
+            const list = (data.candidates || [])
+              .slice(0, 5)
+              .map((c: any) => `• ${c.name} (${formatBytes(c.ram_bytes)}, риск: ${c.risk_rating})`)
+              .join('\n');
+            return {
+              success: true,
+              data,
+              message: `Превью оптимизации: ${data.candidates?.length || 0} фоновых процессов, возможно освободить ${ramMb} МБ RAM.\n${list}`,
+            };
+          } else {
+            return {
+              success: true,
+              data,
+              message: `Оптимизация завершена: изолировано и завершено ${data.quarantined_count || 0} процессов, освобождено ${ramMb} МБ RAM.`,
+            };
+          }
+        } catch (e) {
+          return { success: false, message: `Ошибка оптимизации процессов: ${(e as Error).message}` };
+        }
+      }
+      return { success: true, message: 'Оптимизация процессов доступна в настольном режиме.' };
+    }
+
+    case 'jarvis_quarantine_process': {
+      const pid = Number(args.pid) || 0;
+      const waitSeconds = Number(args.wait_seconds) || 5;
+      if (isTauri) {
+        const { invoke } = await import('@tauri-apps/api/core');
+        try {
+          const res = await invoke<string>('agent_quarantine_process', { pid, waitSeconds });
+          return { success: true, message: res };
+        } catch (e) {
+          return { success: false, message: `Ошибка карантина процесса: ${(e as Error).message}` };
+        }
+      }
+      return { success: false, message: 'Карантин процессов доступен только в настольном режиме.' };
     }
 
     case 'lock_screen': {

@@ -58,6 +58,7 @@ hound = "3.5"
 genai = "0.2.0-rc.2"
 keyring = "4.2.0"
 regex = "1.13.1"
+trash = "5.2"
 
 
 [target.'cfg(windows)'.dependencies]
