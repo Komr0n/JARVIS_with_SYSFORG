@@ -1,6 +1,21 @@
 pub mod jarvis;
 pub mod voice;
 
+use voice::{
+    voice_check_availability,
+    voice_clean_transcript,
+    voice_get_captured_samples,
+    voice_init_vad,
+    voice_is_model_loaded,
+    voice_list_devices,
+    voice_load_model,
+    voice_start_capture,
+    voice_stop_capture,
+    voice_transcribe,
+    voice_unload_model,
+    voice_vad_process_chunk,
+};
+
 use jarvis::intent::{embed_text, match_intent, IntentMatch, PhraseRegistry, SlotSchema};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -3035,6 +3050,19 @@ pub fn run() {
             get_content_index_stats,
             open_path_in_explorer,
             open_file_externally,
+            // Native Voice (Stage 1)
+            voice_check_availability,
+            voice_list_devices,
+            voice_start_capture,
+            voice_stop_capture,
+            voice_get_captured_samples,
+            voice_load_model,
+            voice_unload_model,
+            voice_is_model_loaded,
+            voice_transcribe,
+            voice_init_vad,
+            voice_vad_process_chunk,
+            voice_clean_transcript,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

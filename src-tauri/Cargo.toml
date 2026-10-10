@@ -51,6 +51,11 @@ fastembed = "7.0.1"
 tantivy = "0.26.2"
 notify = "8.2.0"
 usn-journal-rs = "0.4.1"
+# Stage 1: Audio capture & Speech-to-Text
+cpal = "0.18"
+sherpa-rs = "0.6.8"
+hound = "3.5"
+
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"

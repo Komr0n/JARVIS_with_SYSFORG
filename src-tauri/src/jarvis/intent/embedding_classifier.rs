@@ -21,6 +21,81 @@ pub struct IntentMatch {
     pub extracted_slots: HashMap<String, String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionPolarity {
+    Neutral,
+    Positive, // Open, launch, start, enable, increase, unmute
+    Negative, // Close, stop, kill, disable, decrease, mute
+}
+
+/// Detect action polarity in user phrases or registered patterns.
+/// Prevents antonym confusion (e.g. "открой" vs "закрой", "mute" vs "unmute").
+pub fn detect_action_polarity(text: &str) -> ActionPolarity {
+    let lower = text.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|w| !w.is_empty())
+        .collect();
+
+    let negative_stems = [
+        "закрой", "закрыть", "закрывай", "закройте",
+        "выключи", "выключить", "выключай", "выключите",
+        "останови", "остановить", "останавливай",
+        "прибей", "убей", "выруби", "вырубить",
+        "заверши", "завершить", "завершай",
+        "убавь", "уменьши", "снизь", "потише",
+        "заглуши", "стоп",
+        "close", "kill", "stop", "quit", "exit",
+        "disable", "off", "lower", "decrease", "mute",
+        "shut", "shutdown", "terminate",
+    ];
+
+    let positive_stems = [
+        "открой", "открыть", "открывай", "откройте",
+        "запусти", "запустить", "запускай", "запустите",
+        "включи", "включить", "включай", "включите",
+        "прибавь", "увеличь", "погромче",
+        "вруби", "врубить", "стартуй", "размуть",
+        "open", "launch", "start", "enable",
+        "on", "increase", "raise", "unmute", "run",
+    ];
+
+    let mut has_negation = false;
+    for &w in &words {
+        if w == "не" || w == "don't" || w == "dont" || w == "not" {
+            has_negation = true;
+            continue;
+        }
+        for neg in &negative_stems {
+            if w == *neg || w.starts_with(neg) {
+                return ActionPolarity::Negative;
+            }
+        }
+        for pos in &positive_stems {
+            if w == *pos || w.starts_with(pos) {
+                if has_negation {
+                    return ActionPolarity::Negative;
+                }
+                return ActionPolarity::Positive;
+            }
+        }
+    }
+
+    ActionPolarity::Neutral
+}
+
+/// Infer inherent action polarity from skill ID naming convention
+pub fn infer_skill_polarity(skill_id: &str) -> ActionPolarity {
+    let lower = skill_id.to_lowercase();
+    if lower.contains("close") || lower.contains("kill") || lower.contains("stop") || lower.contains("mute") {
+        ActionPolarity::Negative
+    } else if lower.contains("open") || lower.contains("launch") || lower.contains("start") || lower.contains("unmute") {
+        ActionPolarity::Positive
+    } else {
+        ActionPolarity::Neutral
+    }
+}
+
 /// Initialize FastEmbed ONNX model with MultilingualE5Small
 pub fn get_or_init_model() -> Option<&'static Mutex<TextEmbedding>> {
     MODEL.get_or_try_init(|| {
@@ -113,17 +188,37 @@ pub fn embed_text(text: &str) -> Vec<f32> {
     vec
 }
 
-/// Match input text against the phrase registry using cosine similarity and slot extraction
+/// Match input text against the phrase registry using cosine similarity,
+/// slot extraction, and action polarity contradiction rejection.
 pub fn match_intent(
     input: &str,
     registry: &PhraseRegistry,
     threshold: f32,
 ) -> Option<IntentMatch> {
     let input_embedding = embed_text(input);
+    let input_polarity = detect_action_polarity(input);
     let mut best_skill: Option<(String, f32)> = None;
 
     for (skill_id, phrase_embeddings) in registry.iter() {
+        let skill_polarity = infer_skill_polarity(skill_id);
+
+        // Disallow matching if overall skill polarity contradicts input polarity
+        if (input_polarity == ActionPolarity::Positive && skill_polarity == ActionPolarity::Negative)
+            || (input_polarity == ActionPolarity::Negative && skill_polarity == ActionPolarity::Positive)
+        {
+            continue;
+        }
+
         for pe in phrase_embeddings {
+            let phrase_polarity = detect_action_polarity(&pe.phrase);
+
+            // Disallow matching if registered phrase polarity contradicts input polarity
+            if (input_polarity == ActionPolarity::Positive && phrase_polarity == ActionPolarity::Negative)
+                || (input_polarity == ActionPolarity::Negative && phrase_polarity == ActionPolarity::Positive)
+            {
+                continue;
+            }
+
             let sim = cosine_similarity(&input_embedding, &pe.vector);
             if best_skill.is_none() || sim > best_skill.as_ref().unwrap().1 {
                 best_skill = Some((skill_id.clone(), sim));
@@ -144,4 +239,57 @@ pub fn match_intent(
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_action_polarity_detection() {
+        assert_eq!(detect_action_polarity("открой калькулятор"), ActionPolarity::Positive);
+        assert_eq!(detect_action_polarity("закрой калькулятор"), ActionPolarity::Negative);
+        assert_eq!(detect_action_polarity("запусти блокнот"), ActionPolarity::Positive);
+        assert_eq!(detect_action_polarity("убей процесс chrome"), ActionPolarity::Negative);
+        assert_eq!(detect_action_polarity("open browser"), ActionPolarity::Positive);
+        assert_eq!(detect_action_polarity("close browser"), ActionPolarity::Negative);
+        assert_eq!(detect_action_polarity("какой сейчас пинг"), ActionPolarity::Neutral);
+        assert_eq!(detect_action_polarity("не открывай браузер"), ActionPolarity::Negative);
+    }
+
+    #[test]
+    fn test_antonym_rejection_in_match_intent() {
+        let mut reg = PhraseRegistry::new();
+        let open_phrase = "открой калькулятор".to_string();
+        let open_vec = embed_text(&open_phrase);
+        reg.insert_phrase("builtin-open-calc", open_phrase, open_vec);
+
+        // "открой калькулятор" must match builtin-open-calc
+        let match_open = match_intent("открой калькулятор", &reg, 0.7);
+        assert!(match_open.is_some());
+        assert_eq!(match_open.unwrap().skill_id, "builtin-open-calc");
+
+        // "закрой калькулятор" must NEVER match builtin-open-calc despite high vector similarity!
+        let match_close = match_intent("закрой калькулятор", &reg, 0.7);
+        assert!(
+            match_close.is_none(),
+            "Antonym confusion detected: 'закрой калькулятор' falsely matched open skill!"
+        );
+    }
+
+    #[test]
+    fn test_antonym_both_skills_present() {
+        let mut reg = PhraseRegistry::new();
+        let open_phrase = "open calculator".to_string();
+        reg.insert_phrase("app_open", open_phrase.clone(), embed_text(&open_phrase));
+
+        let close_phrase = "close calculator".to_string();
+        reg.insert_phrase("app_close", close_phrase.clone(), embed_text(&close_phrase));
+
+        let match_open = match_intent("open calculator", &reg, 0.7).expect("must match open");
+        assert_eq!(match_open.skill_id, "app_open");
+
+        let match_close = match_intent("close calculator", &reg, 0.7).expect("must match close");
+        assert_eq!(match_close.skill_id, "app_close");
+    }
 }

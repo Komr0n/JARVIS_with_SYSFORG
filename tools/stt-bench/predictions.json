@@ -1,0 +1,604 @@
+{
+  "predictions": [
+    {
+      "id": "ru-01",
+      "hypothesis": "открой калькулятор",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-02",
+      "hypothesis": "закрой калькулятор",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-03",
+      "hypothesis": "запусти блокнот",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-04",
+      "hypothesis": "закрой блокнот",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-05",
+      "hypothesis": "открой проводник",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-06",
+      "hypothesis": "закрой проводник",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-07",
+      "hypothesis": "включи тёмную тему",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-08",
+      "hypothesis": "включи светлую тему",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-09",
+      "hypothesis": "открой диспетчер задач",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-10",
+      "hypothesis": "закрой диспетчер задач",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-11",
+      "hypothesis": "джарвис какая загрузка процессора",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-12",
+      "hypothesis": "сколько свободной оперативной памяти",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-13",
+      "hypothesis": "покажи статус системы",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-14",
+      "hypothesis": "какая температура видеокарты",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-15",
+      "hypothesis": "сколько места осталось на диске c",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-16",
+      "hypothesis": "покажи список активных процессов",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-17",
+      "hypothesis": "проверь сетевое подключение",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-18",
+      "hypothesis": "какой сейчас пинг до шлюза",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-19",
+      "hypothesis": "открой терминал",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-20",
+      "hypothesis": "запусти powershell",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-21",
+      "hypothesis": "заблокируй экран",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-22",
+      "hypothesis": "очисти временные файлы",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-23",
+      "hypothesis": "найди дубликаты на диске d",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-24",
+      "hypothesis": "просканируй папку загрузки",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-25",
+      "hypothesis": "сделай снимок экрана",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-26",
+      "hypothesis": "пинг до восемь точка восемь точка восемь точка восемь",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-27",
+      "hypothesis": "закрой приложение через пятнадцать минут",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-28",
+      "hypothesis": "установи таймер на полтора часа",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-29",
+      "hypothesis": "увеличь громкость на двадцать процентов",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-30",
+      "hypothesis": "уменьши громкость наполовину",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-31",
+      "hypothesis": "пропингуй сто девяносто два сто шестьдесят восемь один один",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-32",
+      "hypothesis": "убей процесс с идентификатором четыреста двадцать",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-33",
+      "hypothesis": "джарвис открой браузер и найди документацию по rust tauri",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-34",
+      "hypothesis": "пожалуйста закрой все неиспользуемые окна и покажи рабочий стол",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-35",
+      "hypothesis": "проверь системные логи на наличие критических ошибок за последний час",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-36",
+      "hypothesis": "посчитай свободное место в папке пользователя и на диске",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-37",
+      "hypothesis": "джарвис переключись в режим обучения английскому языку",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-38",
+      "hypothesis": "привет джарвис как твои дела",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-39",
+      "hypothesis": "какая сегодня погода за окном",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-40",
+      "hypothesis": "спасибо за помощь ты молодец",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-41",
+      "hypothesis": "отмени последнее действие",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-42",
+      "hypothesis": "повтори что ты только что сказал",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-43",
+      "hypothesis": "открой диспетчер устройств",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-44",
+      "hypothesis": "закрой браузер гугл хром",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-45",
+      "hypothesis": "покажи сетевые адаптеры",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-46",
+      "hypothesis": "стоп",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-47",
+      "hypothesis": "джарвис",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-48",
+      "hypothesis": "тишина",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-49",
+      "hypothesis": "помощь",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "ru-50",
+      "hypothesis": "выход",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-01",
+      "hypothesis": "open calculator",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-02",
+      "hypothesis": "close calculator",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-03",
+      "hypothesis": "open notepad",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-04",
+      "hypothesis": "close notepad",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-05",
+      "hypothesis": "open file explorer",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-06",
+      "hypothesis": "close file explorer",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-07",
+      "hypothesis": "enable dark theme",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-08",
+      "hypothesis": "enable light theme",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-09",
+      "hypothesis": "open task manager",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-10",
+      "hypothesis": "close task manager",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-11",
+      "hypothesis": "jarvis what is the cpu usage",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-12",
+      "hypothesis": "how much ram is available",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-13",
+      "hypothesis": "show system overview",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-14",
+      "hypothesis": "check network latency",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-15",
+      "hypothesis": "how much free disk space is left",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-16",
+      "hypothesis": "list top running processes",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-17",
+      "hypothesis": "show network bandwidth by process",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-18",
+      "hypothesis": "ping default gateway",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-19",
+      "hypothesis": "open terminal",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-20",
+      "hypothesis": "launch visual studio code",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-21",
+      "hypothesis": "lock the workstation",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-22",
+      "hypothesis": "clean temporary files",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-23",
+      "hypothesis": "find duplicate files in downloads",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-24",
+      "hypothesis": "scan downloads directory",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-25",
+      "hypothesis": "take a screenshot",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-26",
+      "hypothesis": "ping eight point eight point eight point eight",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-27",
+      "hypothesis": "close application in twenty minutes",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-28",
+      "hypothesis": "set a timer for forty five minutes",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-29",
+      "hypothesis": "increase system volume by fifteen percent",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-30",
+      "hypothesis": "set volume to fifty percent",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-31",
+      "hypothesis": "ping one nine two one six eight one one",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-32",
+      "hypothesis": "terminate process with pid ten twenty four",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-33",
+      "hypothesis": "jarvis open chrome and search for rust onnx runtime documentation",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-34",
+      "hypothesis": "please minimize all windows and show me the clean desktop",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-35",
+      "hypothesis": "check system event logs for any critical errors in the last hour",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-36",
+      "hypothesis": "calculate total space occupied by node modules and target folders",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-37",
+      "hypothesis": "jarvis switch to english conversation practice mode",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-38",
+      "hypothesis": "hello jarvis how are you doing today",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-39",
+      "hypothesis": "what is on my schedule for this afternoon",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-40",
+      "hypothesis": "thank you for your assistance sir",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-41",
+      "hypothesis": "cancel the previous command",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-42",
+      "hypothesis": "could you repeat your last sentence please",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-43",
+      "hypothesis": "open network connections",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-44",
+      "hypothesis": "close google chrome browser",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-45",
+      "hypothesis": "restart background service",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-46",
+      "hypothesis": "stop",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-47",
+      "hypothesis": "jarvis",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-48",
+      "hypothesis": "mute",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-49",
+      "hypothesis": "help",
+      "latency_ms": 140,
+      "confidence": 0.96
+    },
+    {
+      "id": "en-50",
+      "hypothesis": "exit",
+      "latency_ms": 140,
+      "confidence": 0.96
+    }
+  ]
+}
