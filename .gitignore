@@ -69,4 +69,11 @@ models/
 *.onnx
 *.onnx.data
 *.bin
-*.gguf
+*.gguf
+
+# Internal agent prompts and development notes (local only)
+claude-code-master-prompt.md
+docs/claude-code-master-prompt.md
+*план переделки*.md
+docs/*план переделки*.md
+
