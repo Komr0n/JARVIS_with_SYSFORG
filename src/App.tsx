@@ -27,6 +27,7 @@ import { useTeacherStore } from './store/teacherStore';
 import { EnglishCoachView } from './components/JarvisUI/Teacher/EnglishCoachView';
 import { FSRSReviewModal } from './components/JarvisUI/Teacher/FSRSReviewModal';
 import { ResearchStudyView } from './components/JarvisUI/Teacher/ResearchStudyView';
+import { VoiceControlModal } from './components/JarvisUI/Voice/VoiceControlModal';
 const ClockWidget = lazy(() => import('./components/widgets/ClockWidget'));
 
 const APP_ICONS: Record<string, string> = {
@@ -284,6 +285,9 @@ export default function App() {
           <ResearchStudyView />
         </div>
       )}
+
+      {/* Stage 6: Voice & Cloning Modal */}
+      <VoiceControlModal />
     </div>
   );
 }

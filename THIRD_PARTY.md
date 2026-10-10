@@ -42,7 +42,19 @@
 
 ---
 
-## 3. Референсные проекты (Только концепции и паттерны)
+## 3. Модели синтеза речи и клонирования (Stage 6)
+
+| Модель / Технология | Лицензия | Разработчик / Источник | Назначение и ограничения |
+|---|---|---|---|
+| **Piper TTS (VITS ONNX)** | MIT / Apache-2.0 | [rhasspy/piper](https://github.com/rhasspy/piper) | Быстрый локальный синтез RU (Dmitri/Irina) и EN (Lessac) без VRAM |
+| **Kokoro-82M** | Apache-2.0 | [hexgrad/Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) | Студийный синтез английской речи (82M параметров) через sherpa-onnx |
+| **F5-TTS** | MIT (Permissive) | [SWivid/F5-TTS](https://github.com/SWivid/F5-TTS) | Рекомендуемый движок клонирования голоса по 6–15 сек референсу. Flow Matching, чистый RU/EN |
+| **Coqui XTTS-v2** | CPML (Coqui Public Model License) | [coqui-ai/TTS](https://github.com/coqui-ai/TTS) | Мультиязычное клонирование. Некоммерческая лицензия — строго для личного использования |
+| **OpenVoice v2** | MIT (Код) / CC-BY-NC 4.0 (Веса) | [myshell-ai/OpenVoice](https://github.com/myshell-ai/OpenVoice) | Быстрый конвертер тембра голоса |
+
+---
+
+## 4. Референсные проекты (Только концепции и паттерны)
 
 | Проект | Лицензия | Как используется |
 |---|---|---|

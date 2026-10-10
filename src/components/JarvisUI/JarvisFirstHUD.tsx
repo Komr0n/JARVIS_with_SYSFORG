@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { JarvisOrb3D } from './JarvisOrb3D';
 import type { JarvisState } from '../../lib/jarvis/voice-service';
 import { useTeacherStore } from '../../store/teacherStore';
+import { useVoiceStore } from '../../store/voiceStore';
 
 interface JarvisFirstHUDProps {
   state: JarvisState;
@@ -349,6 +350,20 @@ export const JarvisFirstHUD: React.FC<JarvisFirstHUDProps> = ({
             }}
           >
             🎓 Изучить тему
+          </button>
+          <button
+            onClick={() => useVoiceStore.getState().setModalOpen(true)}
+            style={{
+              background: 'rgba(6, 182, 212, 0.15)',
+              border: '1px solid rgba(6, 182, 212, 0.4)',
+              color: '#67e8f9',
+              borderRadius: 14,
+              padding: '3px 10px',
+              cursor: 'pointer',
+              fontWeight: 600,
+            }}
+          >
+            🎙️ Голос и клонирование
           </button>
           <span>•</span>
           <button

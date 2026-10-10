@@ -2,8 +2,16 @@ pub mod jarvis;
 pub mod voice;
 
 use voice::{
+    voice_barge_in_check,
+    voice_barge_in_get_stats,
+    voice_barge_in_set_enabled,
     voice_check_availability,
     voice_clean_transcript,
+    voice_clone_compare_backends,
+    voice_clone_enroll,
+    voice_clone_sidecar_shutdown,
+    voice_clone_sidecar_status,
+    voice_clone_synthesize,
     voice_get_captured_samples,
     voice_init_vad,
     voice_is_model_loaded,
@@ -12,6 +20,11 @@ use voice::{
     voice_start_capture,
     voice_stop_capture,
     voice_transcribe,
+    voice_tts_is_speaking,
+    voice_tts_play,
+    voice_tts_play_wav,
+    voice_tts_stop,
+    voice_tts_synthesize,
     voice_unload_model,
     voice_vad_process_chunk,
 };
@@ -3145,6 +3158,20 @@ pub fn run() {
             teacher_get_curriculum_prompt,
             teacher_get_lesson_prompt,
             teacher_save_lesson_note,
+            // Stage 6: TTS, Barge-In & Voice Cloning
+            voice_tts_synthesize,
+            voice_tts_play,
+            voice_tts_play_wav,
+            voice_tts_stop,
+            voice_tts_is_speaking,
+            voice_barge_in_check,
+            voice_barge_in_set_enabled,
+            voice_barge_in_get_stats,
+            voice_clone_compare_backends,
+            voice_clone_enroll,
+            voice_clone_synthesize,
+            voice_clone_sidecar_status,
+            voice_clone_sidecar_shutdown,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
