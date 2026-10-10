@@ -23,6 +23,10 @@ import { getOrchestrator } from './lib/jarvis/orchestrator';
 import { executeTool } from './lib/jarvis/tool-executor';
 import { registerUICallbacks } from './lib/jarvis/tool-executor';
 import { getThresholdWatcher } from './lib/jarvis/threshold-watcher';
+import { useTeacherStore } from './store/teacherStore';
+import { EnglishCoachView } from './components/JarvisUI/Teacher/EnglishCoachView';
+import { FSRSReviewModal } from './components/JarvisUI/Teacher/FSRSReviewModal';
+import { ResearchStudyView } from './components/JarvisUI/Teacher/ResearchStudyView';
 const ClockWidget = lazy(() => import('./components/widgets/ClockWidget'));
 
 const APP_ICONS: Record<string, string> = {
@@ -54,6 +58,7 @@ export default function App() {
   const setTheme = useSettingsStore((s) => s.setTheme);
   const setBackground = useSettingsStore((s) => s.setBackground);
   const jarvisConfig = useSettingsStore((s) => s.jarvis);
+  const activeTeacherView = useTeacherStore((s) => s.activeView);
 
   useEffect(() => {
     if (jarvisConfig?.thresholds) {
@@ -264,6 +269,21 @@ export default function App() {
           onClose={() => setJarvisSettingsOpen(false)}
         />
       </ErrorBoundary>
+
+      {/* Stage 5: Teacher Module Overlays */}
+      {activeTeacherView === 'coach' && (
+        <div style={{ position: 'fixed', inset: '4% 8%', zIndex: 9980, borderRadius: 12, overflow: 'hidden', boxShadow: '0 0 50px rgba(0,0,0,0.85)', border: '1px solid rgba(124, 106, 255, 0.4)' }}>
+          <EnglishCoachView />
+        </div>
+      )}
+
+      {activeTeacherView === 'fsrs' && <FSRSReviewModal />}
+
+      {activeTeacherView === 'research' && (
+        <div style={{ position: 'fixed', inset: '4% 8%', zIndex: 9980, borderRadius: 12, overflow: 'hidden', boxShadow: '0 0 50px rgba(0,0,0,0.85)', border: '1px solid rgba(0, 212, 255, 0.4)' }}>
+          <ResearchStudyView />
+        </div>
+      )}
     </div>
   );
 }

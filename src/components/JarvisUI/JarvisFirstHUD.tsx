@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { JarvisOrb3D } from './JarvisOrb3D';
 import type { JarvisState } from '../../lib/jarvis/voice-service';
+import { useTeacherStore } from '../../store/teacherStore';
 
 interface JarvisFirstHUDProps {
   state: JarvisState;
@@ -306,7 +307,50 @@ export const JarvisFirstHUD: React.FC<JarvisFirstHUDProps> = ({
           </button>
         </form>
 
-        <div style={{ display: 'flex', gap: 16, fontSize: 11, color: '#8b949e' }}>
+        <div style={{ display: 'flex', gap: 12, fontSize: 11, color: '#8b949e', flexWrap: 'wrap', justifyContent: 'center' }}>
+          <button
+            onClick={() => useTeacherStore.getState().setActiveView('coach')}
+            style={{
+              background: 'rgba(124, 106, 255, 0.15)',
+              border: '1px solid rgba(124, 106, 255, 0.35)',
+              color: '#c4b5fd',
+              borderRadius: 14,
+              padding: '3px 10px',
+              cursor: 'pointer',
+              fontWeight: 600,
+            }}
+          >
+            🇬🇧 English Coach
+          </button>
+          <button
+            onClick={() => useTeacherStore.getState().setActiveView('fsrs')}
+            style={{
+              background: 'rgba(0, 212, 255, 0.12)',
+              border: '1px solid rgba(0, 212, 255, 0.35)',
+              color: '#38bdf8',
+              borderRadius: 14,
+              padding: '3px 10px',
+              cursor: 'pointer',
+              fontWeight: 600,
+            }}
+          >
+            🧠 FSRS Карточки
+          </button>
+          <button
+            onClick={() => useTeacherStore.getState().setActiveView('research')}
+            style={{
+              background: 'rgba(16, 185, 129, 0.12)',
+              border: '1px solid rgba(16, 185, 129, 0.35)',
+              color: '#34d399',
+              borderRadius: 14,
+              padding: '3px 10px',
+              cursor: 'pointer',
+              fontWeight: 600,
+            }}
+          >
+            🎓 Изучить тему
+          </button>
+          <span>•</span>
           <button
             onClick={onOpenChat}
             style={{ background: 'none', border: 'none', color: '#8b949e', cursor: 'pointer' }}
@@ -318,10 +362,8 @@ export const JarvisFirstHUD: React.FC<JarvisFirstHUDProps> = ({
             onClick={onOpenLogs}
             style={{ background: 'none', border: 'none', color: '#8b949e', cursor: 'pointer' }}
           >
-            📋 Журнал аудита
+            📋 Журнал
           </button>
-          <span>•</span>
-          <span>Нажмите микрофон или говорите «Джарвис»</span>
         </div>
       </div>
     </div>

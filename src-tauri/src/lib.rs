@@ -47,6 +47,19 @@ use jarvis::agent::{
     agent_recycle_file,
 };
 
+use jarvis::teacher::{
+    teacher_get_deck_stats,
+    teacher_get_due_cards,
+    teacher_review_card,
+    teacher_add_card,
+    teacher_delete_card,
+    teacher_get_coach_prompt,
+    teacher_parse_coach_response,
+    teacher_get_curriculum_prompt,
+    teacher_get_lesson_prompt,
+    teacher_save_lesson_note,
+};
+
 use jarvis::intent::{embed_text, match_intent, IntentMatch, PhraseRegistry, SlotSchema};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -3121,6 +3134,17 @@ pub fn run() {
             agent_optimize_processes,
             agent_quarantine_process,
             agent_recycle_file,
+            // Stage 5: Teacher Module (FSRS, English Coach, Research)
+            teacher_get_deck_stats,
+            teacher_get_due_cards,
+            teacher_review_card,
+            teacher_add_card,
+            teacher_delete_card,
+            teacher_get_coach_prompt,
+            teacher_parse_coach_response,
+            teacher_get_curriculum_prompt,
+            teacher_get_lesson_prompt,
+            teacher_save_lesson_note,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
