@@ -14,10 +14,13 @@ import { JarvisChat } from './components/JarvisUI/JarvisChat';
 import { JarvisLog, LogEntry } from './components/JarvisUI/JarvisLog';
 import { JarvisSettings } from './components/JarvisUI/JarvisSettings';
 import { JarvisOrb3D } from './components/JarvisUI/JarvisOrb3D';
+import { JarvisFirstHUD } from './components/JarvisUI/JarvisFirstHUD';
+import { PhysicalConfirmationModal } from './components/JarvisUI/PhysicalConfirmationModal';
 import { useWindowStore } from './store/windowStore';
 import { useSettingsStore } from './store/settingsStore';
 import { getVoiceService, JarvisState } from './lib/jarvis/voice-service';
-
+import { getOrchestrator } from './lib/jarvis/orchestrator';
+import { executeTool } from './lib/jarvis/tool-executor';
 import { registerUICallbacks } from './lib/jarvis/tool-executor';
 import { getThresholdWatcher } from './lib/jarvis/threshold-watcher';
 const ClockWidget = lazy(() => import('./components/widgets/ClockWidget'));
@@ -35,10 +38,13 @@ const APP_ICONS: Record<string, string> = {
 
 export default function App() {
   const [bootComplete, setBootComplete] = useState(false);
+  const [viewMode, setViewMode] = useState<'jarvis-hud' | 'desktop'>('jarvis-hud');
   const [jarvisChatOpen, setJarvisChatOpen] = useState(false);
   const [jarvisSettingsOpen, setJarvisSettingsOpen] = useState(false);
   const [jarvisLogOpen, setJarvisLogOpen] = useState(false);
   const [jarvisState, setJarvisState] = useState<JarvisState>('idle');
+  const [lastTranscript, setLastTranscript] = useState<string>('');
+  const [lastResponse, setLastResponse] = useState<string>('');
   const [hudLogs, setHudLogs] = useState<LogEntry[]>([]);
 
   const windows = useWindowStore((s) => s.windows);
@@ -60,6 +66,7 @@ export default function App() {
       openApp: (appId: string) => {
         if (APP_ICONS[appId]) {
           openWindow(appId, appId.toUpperCase(), APP_ICONS[appId], appId);
+          setViewMode('desktop');
         }
       },
       closeApp: (appId: string) => {
@@ -85,6 +92,39 @@ export default function App() {
     }
   }, [jarvisState]);
 
+  const handleSendCommand = useCallback(
+    async (text: string) => {
+      setLastTranscript(text);
+      setJarvisState('thinking');
+      const orch = getOrchestrator({
+        provider: jarvisConfig.provider,
+        local: jarvisConfig.local,
+        cloud: jarvisConfig.cloud,
+        cloudProviders: jarvisConfig.cloudProviders,
+        activeCloudProviderId: jarvisConfig.activeCloudProviderId,
+      });
+
+      try {
+        const res = await orch.processCommand(text);
+        setLastResponse(res.response);
+        setJarvisState('speaking');
+        if (res.actions && res.actions.length > 0) {
+          for (const act of res.actions) {
+            await executeTool({
+              toolName: act.toolName,
+              args: act.args,
+              matchedVia: 'llm',
+            });
+          }
+        }
+      } catch (err) {
+        setLastResponse(`Ошибка: ${(err as Error).message}`);
+        setJarvisState('error');
+      }
+    },
+    [jarvisConfig]
+  );
+
   const handleNewLog = useCallback((entry: LogEntry) => {
     setHudLogs((prev) => [...prev.slice(-49), entry]);
   }, []);
@@ -98,46 +138,65 @@ export default function App() {
       {/* Dynamic CSS theme manager */}
       <ThemeManager />
 
-      {/* Background effects layer */}
-      <ErrorBoundary fallback={<div className="animated-gradient" style={{ position: 'fixed', inset: 0, zIndex: 0, pointerEvents: 'none' }} />}>
-        <BackgroundEffects />
-      </ErrorBoundary>
+      {/* Global Physical Click Confirmation Modal for T2/T3 Security Guard */}
+      <PhysicalConfirmationModal />
 
-      {/* Ambient 3D Jarvis Orb (centered background layer) */}
-      <ErrorBoundary fallback={null}>
-        <div style={{
-          position: 'fixed',
-          top: '50%',
-          left: '50%',
-          transform: 'translate(-50%, -50%)',
-          zIndex: 1,
-          pointerEvents: 'none',
-          opacity: jarvisState === 'speaking' ? 0.95 : 0.65,
-          transition: 'opacity 0.4s ease',
-        }}>
-          <JarvisOrb3D state={jarvisState} size={520} isFollowUp={false} />
-        </div>
-      </ErrorBoundary>
-
-      {/* Top eDEX-UI Status Bar with Jarvis HUD */}
-      <ErrorBoundary fallback={null}>
-        <StatusBar
-          jarvisState={jarvisState}
-          isChatOpen={jarvisChatOpen}
-          onToggleChat={() => setJarvisChatOpen((v) => !v)}
+      {/* Jarvis-First Floating Sphere HUD Mode */}
+      {viewMode === 'jarvis-hud' ? (
+        <JarvisFirstHUD
+          state={jarvisState}
           onToggleMic={handleToggleJarvisMic}
-          onOpenJarvisSettings={() => setJarvisSettingsOpen(true)}
-          onToggleLog={() => setJarvisLogOpen((v) => !v)}
-          isLogOpen={jarvisLogOpen}
+          onOpenSettings={() => setJarvisSettingsOpen(true)}
+          onOpenDesktop={() => setViewMode('desktop')}
+          onOpenChat={() => setJarvisChatOpen(true)}
+          onOpenLogs={() => setJarvisLogOpen(true)}
+          lastTranscript={lastTranscript}
+          lastResponse={lastResponse}
+          onSendCommand={handleSendCommand}
         />
-      </ErrorBoundary>
+      ) : (
+        <>
+          {/* Background effects layer */}
+          <ErrorBoundary fallback={<div className="animated-gradient" style={{ position: 'fixed', inset: 0, zIndex: 0, pointerEvents: 'none' }} />}>
+            <BackgroundEffects />
+          </ErrorBoundary>
 
-      {/* Center workspace section */}
-      <div style={{ flex: 1, display: 'flex', overflow: 'hidden', position: 'relative' }}>
-        {/* Left navigation sidebar */}
-        <ErrorBoundary fallback={null}>
-          <Sidebar />
-        </ErrorBoundary>
+          {/* Ambient 3D Jarvis Orb (centered background layer) */}
+          <ErrorBoundary fallback={null}>
+            <div style={{
+              position: 'fixed',
+              top: '50%',
+              left: '50%',
+              transform: 'translate(-50%, -50%)',
+              zIndex: 1,
+              pointerEvents: 'none',
+              opacity: jarvisState === 'speaking' ? 0.95 : 0.65,
+              transition: 'opacity 0.4s ease',
+            }}>
+              <JarvisOrb3D state={jarvisState} size={520} isFollowUp={false} />
+            </div>
+          </ErrorBoundary>
+
+          {/* Top eDEX-UI Status Bar with Jarvis HUD */}
+          <ErrorBoundary fallback={null}>
+            <StatusBar
+              jarvisState={jarvisState}
+              isChatOpen={jarvisChatOpen}
+              onToggleChat={() => setJarvisChatOpen((v) => !v)}
+              onToggleMic={handleToggleJarvisMic}
+              onOpenJarvisSettings={() => setJarvisSettingsOpen(true)}
+              onToggleLog={() => setJarvisLogOpen((v) => !v)}
+              isLogOpen={jarvisLogOpen}
+              onToggleHudMode={() => setViewMode('jarvis-hud')}
+            />
+          </ErrorBoundary>
+
+          {/* Center workspace section */}
+          <div style={{ flex: 1, display: 'flex', overflow: 'hidden', position: 'relative' }}>
+            {/* Left navigation sidebar */}
+            <ErrorBoundary fallback={null}>
+              <Sidebar />
+            </ErrorBoundary>
 
         {/* Desktop window area */}
         <div data-workspace style={{ flex: 1, position: 'relative', overflow: 'hidden' }}>
@@ -166,17 +225,19 @@ export default function App() {
         </ErrorBoundary>
       </div>
 
-      {/* Bottom Telemetry Bar */}
-      <ErrorBoundary fallback={null}>
-        <TelemetryBar />
-      </ErrorBoundary>
+          {/* Bottom Telemetry Bar */}
+          <ErrorBoundary fallback={null}>
+            <TelemetryBar />
+          </ErrorBoundary>
 
-      {/* Bottom Taskbar */}
-      <ErrorBoundary fallback={null}>
-        <Taskbar />
-      </ErrorBoundary>
+          {/* Bottom Taskbar */}
+          <ErrorBoundary fallback={null}>
+            <Taskbar />
+          </ErrorBoundary>
+        </>
+      )}
 
-      {/* Jarvis Log Modal (opened via button in StatusBar) */}
+      {/* Jarvis Log Modal */}
       <ErrorBoundary fallback={null}>
         <JarvisLog
           entries={hudLogs}
