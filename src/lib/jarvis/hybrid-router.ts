@@ -91,7 +91,7 @@ function keywordMatch(text: string): EmbeddingMatch | null {
     }
   }
 
-  if (bestMatch && bestMatch.score >= 0.15) {
+  if (bestMatch && bestMatch.score >= 0.60) {
     return {
       skill_id: bestMatch.skillId,
       confidence: bestMatch.score,
@@ -130,6 +130,35 @@ export async function routeCommand(
 
   // Сохраняем сообщение пользователя в историю
   sessionHistory.addUser(text);
+
+  // ─── 0. Conversational Bypass (Приветствия, анекдоты, смоллток) ──────────────
+  const cleanInput = text.replace(/^(джарвис|jarvis)[,\s]+/i, '').trim();
+  const isConversational = /^(привет|здравствуй|хай|салам|доброе утро|добрый день|добрый вечер|как дела|кто ты|расскажи|анекдот|шутк|истори|спасибо|благодарю|hello|hi|hey|how are you|who are you|tell me)/i.test(cleanInput || text);
+  const isExplicitSystemAction = /(открой|запусти|закрой|убей|найди|диск|памят|процесс|пинг|ping|сеть|терминал|очисти|дубликат|удали)/i.test(text);
+
+  if (isConversational && !isExplicitSystemAction) {
+    const orchestrator = getOrchestrator();
+    try {
+      const history = sessionHistory.toOpenAIMessages().slice(0, -1);
+      const llmResult = await orchestrator.processCommand(text, history);
+      sessionHistory.addAssistant(llmResult.response);
+      return {
+        response: llmResult.response,
+        toolResults: [],
+        matchedVia: 'llm',
+        providerUsed: llmResult.providerUsed,
+      };
+    } catch {
+      let fallbackResp = 'Здравствуйте, сэр! Все системы SysForge работают в штатном режиме. Чем могу помочь?';
+      if (/анекдот/i.test(text)) {
+        fallbackResp = 'Программист ставит на тумбочку два стакана: один с водой — на случай если захочет пить, а второй пустой — на случай если не захочет.';
+      } else if (/истори/i.test(text)) {
+        fallbackResp = 'Сегодня отличный день для продуктивной работы и покорения новых вершин, сэр.';
+      }
+      sessionHistory.addAssistant(fallbackResp);
+      return { response: fallbackResp, toolResults: [], matchedVia: 'llm' };
+    }
+  }
 
   const diag: RoutingDiagnostic = {
     input: text,

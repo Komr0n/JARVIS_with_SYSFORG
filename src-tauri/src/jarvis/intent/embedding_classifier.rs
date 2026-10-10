@@ -195,8 +195,19 @@ pub fn match_intent(
     registry: &PhraseRegistry,
     threshold: f32,
 ) -> Option<IntentMatch> {
+    let lower_input = input.to_lowercase();
+    let conversational_terms = [
+        "привет", "здравствуй", "как дела", "расскажи", "анекдот", "шутк", "истори",
+        "кто ты", "спасибо", "хай", "салам", "hello", "hi", "how are you", "joke"
+    ];
+    if conversational_terms.iter().any(|c| lower_input.contains(c)) {
+        // Conversational input must be handled by LLM, not system skills
+        return None;
+    }
+
     let input_embedding = embed_text(input);
     let input_polarity = detect_action_polarity(input);
+    let is_neural = MODEL.get().is_some();
     let mut best_skill: Option<(String, f32)> = None;
 
     for (skill_id, phrase_embeddings) in registry.iter() {
@@ -217,6 +228,25 @@ pub fn match_intent(
                 || (input_polarity == ActionPolarity::Negative && phrase_polarity == ActionPolarity::Positive)
             {
                 continue;
+            }
+
+            // In fallback n-gram mode, require content token overlap to prevent false positive collisions
+            if !is_neural {
+                let in_words: Vec<&str> = lower_input
+                    .split(|c: char| !c.is_alphanumeric())
+                    .filter(|w| w.chars().count() >= 3)
+                    .collect();
+                let phrase_lower = pe.phrase.to_lowercase();
+                let phrase_words: Vec<&str> = phrase_lower
+                    .split(|c: char| !c.is_alphanumeric())
+                    .filter(|w| w.chars().count() >= 3)
+                    .collect();
+                let has_lexical_overlap = in_words.iter().any(|iw| {
+                    phrase_words.iter().any(|pw| iw.contains(pw) || pw.contains(iw))
+                });
+                if !has_lexical_overlap {
+                    continue;
+                }
             }
 
             let sim = cosine_similarity(&input_embedding, &pe.vector);

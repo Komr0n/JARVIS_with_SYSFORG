@@ -317,6 +317,25 @@ fn validate_host(host: &str) -> Result<(), String> {
 }
 
 /// Run a subprocess async with a hard timeout.
+fn decode_oem_or_utf8(bytes: &[u8]) -> String {
+    if let Ok(utf8) = std::str::from_utf8(bytes) {
+        return utf8.to_string();
+    }
+    // Windows OEM CP866 decoding for Russian console output (e.g. ping, ipconfig)
+    let mut s = String::with_capacity(bytes.len());
+    for &b in bytes {
+        let ch = match b {
+            0x80..=0xAF => char::from_u32(0x0410 + (b - 0x80) as u32).unwrap_or('?'), // А-п
+            0xE0..=0xEF => char::from_u32(0x0440 + (b - 0xE0) as u32).unwrap_or('?'), // р-я
+            0xF0 => 'Ё',
+            0xF1 => 'ё',
+            _ => b as char,
+        };
+        s.push(ch);
+    }
+    s
+}
+
 /// Returns stdout text or a timeout/error message.
 async fn run_cmd_timeout(
     program: &str,
@@ -334,8 +353,8 @@ async fn run_cmd_timeout(
             .output()
             .map_err(|e| format!("Execution error: {}", e))
             .map(|o| {
-                let out = String::from_utf8_lossy(&o.stdout).to_string();
-                let err = String::from_utf8_lossy(&o.stderr).to_string();
+                let out = decode_oem_or_utf8(&o.stdout);
+                let err = decode_oem_or_utf8(&o.stderr);
                 if out.is_empty() && !err.is_empty() {
                     err
                 } else {

@@ -70,6 +70,27 @@ const MAX_COMMAND_MS = 12000;
 const WAKE_WORD_RESTART_DELAY = 300;
 const MAX_WAKE_WORD_RESTARTS = 100; // Лимит рестартов за одну сессию wake word
 
+const PHANTOM_HALLUCINATIONS = [
+  'позвони артуру',
+  'включи кондиционер',
+  'спасибо за просмотр',
+  'редактор субтитров',
+  'субтитры',
+  'продолжение следует',
+  'подпишитесь на канал',
+  'подпишитесь',
+  'поставьте лайк',
+  'thank you for watching',
+  'subscribed',
+  'please subscribe',
+];
+
+export function isAcousticHallucination(text: string): boolean {
+  const lower = text.toLowerCase().trim();
+  if (!lower || lower.length < 2) return true;
+  return PHANTOM_HALLUCINATIONS.some((p) => lower.includes(p));
+}
+
 export class VoiceService {
   private config: VoiceServiceConfig;
   private recognition: ISpeechRecognition | null = null;
@@ -405,6 +426,10 @@ export class VoiceService {
       const transcript = result[0].transcript.trim();
       const isFinal = result.isFinal;
 
+      if (isAcousticHallucination(transcript)) {
+        return;
+      }
+
       this.transcriptListeners.forEach((l) => l(transcript, isFinal));
 
       if (this.isWakeWordMode) {
@@ -552,6 +577,15 @@ export class VoiceService {
   }
 
   private onCommandReceived(text: string) {
+    if (isAcousticHallucination(text)) {
+      console.warn('[VoiceService] Discarding acoustic hallucination in onCommandReceived:', text);
+      this.stopAllTimers();
+      this.destroyRecognition();
+      this.isCommandMode = false;
+      this.setState('idle');
+      return;
+    }
+
     this.stopAllTimers();
     this.destroyRecognition();
     this.audioRecorder.cancel();

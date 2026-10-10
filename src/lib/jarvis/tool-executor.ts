@@ -51,14 +51,18 @@ async function dispatchToolCall(toolName: string, args: Record<string, unknown>)
   switch (toolName) {
     // ── UI / Minimal ─────────────────────────────────────────────────────────
     case 'open_app': {
-      const appId = args.appId as string;
-      if (_openAppFn) _openAppFn(appId);
+      const appId = ((args.appId as string) || (args.app as string) || '').trim();
+      if (_openAppFn && appId) {
+        _openAppFn(appId);
+      }
       return { success: true, message: `Открываю ${appId}` };
     }
 
     case 'close_app': {
-      const appId = args.appId as string;
-      if (_closeAppFn) _closeAppFn(appId);
+      const appId = ((args.appId as string) || (args.app as string) || '').trim();
+      if (_closeAppFn && appId) {
+        _closeAppFn(appId);
+      }
       return { success: true, message: `Закрываю ${appId}` };
     }
 
@@ -505,7 +509,17 @@ async function dispatchToolCall(toolName: string, args: Record<string, unknown>)
 export async function executeTool(request: ToolRequest): Promise<ToolResult> {
   const toolDef = findTool(request.toolName);
 
-  if (isTauri) {
+  // Список чисто интерфейсных инструментов SysForge, которые выполняются во фронтенде
+  const isInternalUiTool = [
+    'open_app',
+    'close_app',
+    'set_theme',
+    'set_background',
+    'load_skill',
+    'system_info_echo',
+  ].includes(request.toolName);
+
+  if (isTauri && !isInternalUiTool) {
     try {
       const { invoke } = await import('@tauri-apps/api/core');
       const outcome = await invoke<any>('agent_execute_action', {
@@ -542,6 +556,12 @@ export async function executeTool(request: ToolRequest): Promise<ToolResult> {
         return {
           success: false,
           message: outcome.reason,
+        };
+      } else if (outcome.status === 'success') {
+        return {
+          success: true,
+          message: outcome.message,
+          data: outcome.data,
         };
       }
     } catch (err) {
