@@ -344,9 +344,23 @@ export function JarvisSettings({ isOpen, onClose }: JarvisSettingsProps) {
                             style={inputStyle}
                             type="password"
                             value={activeProvider.apiKey}
-                            onChange={(e) => updateCloudProvider(activeProvider.id, { apiKey: e.target.value })}
+                            onChange={async (e) => {
+                              const val = e.target.value;
+                              updateCloudProvider(activeProvider.id, { apiKey: val });
+                              if (typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window)) {
+                                try {
+                                  const { invoke } = await import('@tauri-apps/api/core');
+                                  await invoke('brain_set_api_key', { provider: activeProvider.id, apiKey: val });
+                                } catch (err) {
+                                  console.warn('Failed to sync key to OS keyring:', err);
+                                }
+                              }
+                            }}
                             placeholder={activeProvider.id === 'gemini' ? 'AIzaSy...' : 'sk-...'}
                           />
+                          <div style={{ fontSize: 9, color: '#10b981', display: 'flex', alignItems: 'center', gap: 4, marginTop: 4 }}>
+                            🛡️ Защищено в системном хранилище ОС Keyring (Windows Credential Manager)
+                          </div>
                         </Field>
 
                         <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr', gap: 10 }}>

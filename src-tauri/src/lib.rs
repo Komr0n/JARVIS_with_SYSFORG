@@ -16,6 +16,18 @@ use voice::{
     voice_vad_process_chunk,
 };
 
+use jarvis::brain::{
+    brain_chat,
+    brain_get_config,
+    brain_update_config,
+    brain_set_api_key,
+    brain_delete_api_key,
+    brain_has_api_key,
+    brain_get_configured_providers,
+    brain_get_memory_status,
+    brain_check_online,
+};
+
 use jarvis::intent::{embed_text, match_intent, IntentMatch, PhraseRegistry, SlotSchema};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -3063,6 +3075,16 @@ pub fn run() {
             voice_init_vad,
             voice_vad_process_chunk,
             voice_clean_transcript,
+            // Stage 2: Brain Router & Memory & Keyring
+            brain_chat,
+            brain_get_config,
+            brain_update_config,
+            brain_set_api_key,
+            brain_delete_api_key,
+            brain_has_api_key,
+            brain_get_configured_providers,
+            brain_get_memory_status,
+            brain_check_online,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

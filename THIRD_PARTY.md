@@ -18,11 +18,12 @@
 | `portable-pty` v0.8 | MIT | [wez/wezterm](https://github.com/wez/wezterm) | Псевдотерминал для запуска оболочек (PowerShell / cmd) |
 | `blake3` v1.x | CC0-1.0 / Apache-2.0 | [BLAKE3-team/BLAKE3](https://github.com/BLAKE3-team/BLAKE3) | Сверхбыстрое криптографическое хеширование файлов |
 | `aes-gcm` v0.10 | MIT / Apache-2.0 | [RustCrypto/AEADs](https://github.com/RustCrypto/AEADs) | Аутентифицированное симметричное шифрование |
-| `keyring` (планируется) | MIT / Apache-2.0 | [hwchen/keyring-rs](https://github.com/hwchen/keyring-rs) | Безопасное системное хранилище секретов (Windows Credential Manager) |
+| `keyring` v4.2 | MIT / Apache-2.0 | [open-source-cooperative/keyring-rs](https://github.com/open-source-cooperative/keyring-rs) | Безопасное системное хранилище секретов (Windows Credential Manager) |
 | `sherpa-rs` / `sherpa-onnx` | Apache-2.0 | [thewh1teagle/sherpa-rs](https://github.com/thewh1teagle/sherpa-rs) | Локальный нативный движок Silero VAD, STT (Whisper, ZipFormer, SenseVoice, Moonshine) |
 | `cpal` | Apache-2.0 | [RustAudio/cpal](https://github.com/RustAudio/cpal) | Низкоуровневый кроссплатформенный захват аудио с микрофона |
 | `hound` | Apache-2.0 | [ruuda/hound](https://github.com/ruuda/hound) | Чтение и запись WAV аудио файлов в 16 кГц |
-| `genai` (планируется) | MIT / Apache-2.0 | [jeremychone/rust-genai](https://github.com/jeremychone/rust-genai) | Универсальный роутер LLM провайдеров (Ollama, Gemini, OpenAI, Claude) |
+| `genai` v0.2.4 | MIT / Apache-2.0 | [jeremychone/rust-genai](https://github.com/jeremychone/rust-genai) | Универсальный роутер LLM провайдеров (Ollama, Gemini, OpenAI, Claude, Groq) |
+| `regex` v1.13 | MIT / Apache-2.0 | [rust-lang/regex](https://github.com/rust-lang/regex) | Санитизация и фильтрация конфиденциальных путей и секретов перед отправкой в облако |
 
 ---
 

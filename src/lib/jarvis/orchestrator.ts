@@ -112,6 +112,40 @@ export class JarvisOrchestrator {
     this.abortController = new AbortController();
 
     try {
+      if (isTauri) {
+        try {
+          const { invoke } = await import('@tauri-apps/api/core');
+          const brainResp = await invoke<{
+            content: string;
+            provider_used: string;
+            model_used: string;
+            is_local: boolean;
+            sanitized_for_cloud: boolean;
+            duration_ms: number;
+            fallback_occurred: boolean;
+            fallback_reason?: string;
+          }>('brain_chat', {
+            req: {
+              prompt: userText,
+              system_prompt: systemPrompt,
+              history: conversationHistory.map((m) => ({ role: m.role, content: m.content })),
+              force_profile: this.config.provider === 'local' ? 'local' : (this.config.provider === 'cloud' ? 'cloud' : undefined),
+            },
+          });
+
+          if (brainResp && brainResp.content) {
+            const textActions = this.extractActionsFromText(brainResp.content);
+            return {
+              response: brainResp.content,
+              actions: textActions,
+              providerUsed: `${brainResp.provider_used} (${brainResp.model_used})${brainResp.fallback_occurred ? ' [fallback]' : ''}`,
+            };
+          }
+        } catch (nativeErr) {
+          console.warn('[Jarvis] Native Brain router fallback to direct pipeline:', nativeErr);
+        }
+      }
+
       const hasCloudKeys = this.getOrderedProviderChain().length > 0;
 
       if (this.config.provider === 'local') {

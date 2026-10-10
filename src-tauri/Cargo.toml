@@ -55,6 +55,9 @@ usn-journal-rs = "0.4.1"
 cpal = "0.18"
 sherpa-rs = "0.6.8"
 hound = "3.5"
+genai = "0.2.0-rc.2"
+keyring = "4.2.0"
+regex = "1.13.1"
 
 
 [target.'cfg(windows)'.dependencies]
