@@ -13,6 +13,7 @@ interface StatusBarProps {
   onOpenJarvisSettings?: () => void;
   onToggleLog?: () => void;
   isLogOpen?: boolean;
+  onToggleHudMode?: () => void;
 }
 
 export default function StatusBar({
@@ -23,6 +24,7 @@ export default function StatusBar({
   onOpenJarvisSettings,
   onToggleLog,
   isLogOpen = false,
+  onToggleHudMode,
 }: StatusBarProps) {
   const { invoke, isAvailable } = useTauri();
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -210,6 +212,29 @@ export default function StatusBar({
               title="Настройки ИИ Джарвиса"
             >
               <Bot size={12} />
+            </button>
+          )}
+
+          {onToggleHudMode && (
+            <button
+              onClick={onToggleHudMode}
+              style={{
+                background: 'rgba(0, 255, 136, 0.1)',
+                border: '1px solid rgba(0, 255, 136, 0.4)',
+                borderRadius: 4,
+                padding: '3px 8px',
+                color: '#00ff88',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 4,
+                fontSize: 10,
+                fontWeight: 600,
+              }}
+              title="Свернуть в режим сферы Jarvis"
+            >
+              <span>🔮</span>
+              <span>Сфера</span>
             </button>
           )}
 

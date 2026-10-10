@@ -11,6 +11,7 @@ export interface ToolRequest {
   toolName: string;
   args: Record<string, unknown>;
   userConfirmedDestructive?: boolean;
+  confirmationToken?: string;
   matchedVia: 'embedding' | 'llm' | 'skill' | 'direct' | 'keyword';
   skillName?: string;
 }
@@ -368,6 +369,50 @@ async function dispatchToolCall(toolName: string, args: Record<string, unknown>)
 
 export async function executeTool(request: ToolRequest): Promise<ToolResult> {
   const toolDef = findTool(request.toolName);
+
+  if (isTauri) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const outcome = await invoke<any>('agent_execute_action', {
+        action: request.toolName,
+        args: request.args,
+        confirmationToken: request.confirmationToken || null,
+      });
+
+      if (outcome.status === 'confirmation_required') {
+        const { useConfirmationStore } = await import('../../store/confirmationStore');
+        useConfirmationStore.getState().requestConfirmation({
+          token: outcome.confirmation.token,
+          tier: outcome.confirmation.tier,
+          action: outcome.confirmation.action,
+          description: outcome.confirmation.description,
+          args: outcome.confirmation.args,
+          requiresDouble: outcome.confirmation.requires_double,
+          firstConfirmed: outcome.confirmation.first_confirmed,
+          onConfirmSuccess: () => {
+            executeTool({
+              ...request,
+              confirmationToken: outcome.confirmation.token,
+              userConfirmedDestructive: true,
+            });
+          },
+        });
+
+        return {
+          success: false,
+          requiresConfirmation: true,
+          message: outcome.confirmation.description,
+        };
+      } else if (outcome.status === 'denied') {
+        return {
+          success: false,
+          message: outcome.reason,
+        };
+      }
+    } catch (err) {
+      console.warn('[ToolExecutor] Native agent_execute_action fallback to local:', err);
+    }
+  }
 
   if (toolDef?.safetyLevel === 'requires_confirmation' && !request.userConfirmedDestructive) {
     return {

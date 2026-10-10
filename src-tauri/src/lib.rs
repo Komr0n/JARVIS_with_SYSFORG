@@ -28,6 +28,17 @@ use jarvis::brain::{
     brain_check_online,
 };
 
+use jarvis::agent::{
+    agent_execute_action,
+    agent_confirm_action,
+    agent_cancel_action,
+    agent_get_audit_log,
+    agent_verify_audit_integrity,
+    agent_get_whitelisted_apps,
+    agent_list_mcp_tools,
+    agent_register_mcp_server,
+};
+
 use jarvis::intent::{embed_text, match_intent, IntentMatch, PhraseRegistry, SlotSchema};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -3085,6 +3096,15 @@ pub fn run() {
             brain_get_configured_providers,
             brain_get_memory_status,
             brain_check_online,
+            // Stage 3: Agent Core & Guard & Audit & MCP
+            agent_execute_action,
+            agent_confirm_action,
+            agent_cancel_action,
+            agent_get_audit_log,
+            agent_verify_audit_integrity,
+            agent_get_whitelisted_apps,
+            agent_list_mcp_tools,
+            agent_register_mcp_server,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
