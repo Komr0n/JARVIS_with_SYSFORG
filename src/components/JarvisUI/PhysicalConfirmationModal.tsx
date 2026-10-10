@@ -76,27 +76,63 @@ export const PhysicalConfirmationModal: React.FC = () => {
           Подтверждение принимается <strong>только физическим кликом мыши</strong>.
         </div>
 
-        {/* Action Description */}
-        <div style={{ marginBottom: 16 }}>
-          <div style={{ fontSize: 12, color: '#8b949e', marginBottom: 4 }}>Действие:</div>
-          <div style={{ fontSize: 13, fontWeight: 600, color: '#ffffff' }}>
+        {/* Explain Before Action: Structured Preview */}
+        <div
+          style={{
+            background: 'rgba(255, 255, 255, 0.03)',
+            border: '1px solid rgba(255, 255, 255, 0.08)',
+            borderRadius: 8,
+            padding: 14,
+            marginBottom: 16,
+          }}
+        >
+          <div style={{ fontSize: 11, fontWeight: 700, color: '#00d4ff', textTransform: 'uppercase', letterSpacing: 0.8, marginBottom: 8 }}>
+            📊 Explain Before Action (Превью воздействия)
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, fontSize: 12, marginBottom: 12 }}>
+            <div style={{ background: '#161b22', padding: '8px 10px', borderRadius: 6, border: '1px solid #30363d' }}>
+              <span style={{ color: '#8b949e', fontSize: 10 }}>ОЦЕНКА БЕЗОПАСНОСТИ:</span>
+              <div style={{ fontWeight: 600, color: isT3 ? '#f87171' : '#fbbf24', marginTop: 2 }}>
+                {isT3 ? 'Высокий риск (T3 Критическое)' : 'Умеренный риск (T2 Обратимое)'}
+              </div>
+            </div>
+
+            <div style={{ background: '#161b22', padding: '8px 10px', borderRadius: 6, border: '1px solid #30363d' }}>
+              <span style={{ color: '#8b949e', fontSize: 10 }}>МЕХАНИЗМ ЗАЩИТЫ:</span>
+              <div style={{ fontWeight: 600, color: '#38bdf8', marginTop: 2 }}>
+                {pending.action.includes('recycle') || (pending.action.includes('delete') && !pending.args?.permanent)
+                  ? 'Корзина Windows (обратимо)'
+                  : pending.action.includes('quarantine')
+                  ? 'Карантин IDLE + 5с пауза'
+                  : 'Blake3 Ledger аудит'}
+              </div>
+            </div>
+          </div>
+
+          <div style={{ fontSize: 12, color: '#8b949e', marginBottom: 4 }}>Что будет выполнено:</div>
+          <div style={{ fontSize: 13, fontWeight: 600, color: '#ffffff', lineHeight: 1.4 }}>
             {pending.description || pending.action}
           </div>
+
           {pending.args && Object.keys(pending.args).length > 0 && (
-            <pre
-              style={{
-                background: '#161b22',
-                padding: '8px 12px',
-                borderRadius: 6,
-                fontSize: 11,
-                overflowX: 'auto',
-                marginTop: 8,
-                color: '#58a6ff',
-                border: '1px solid #30363d',
-              }}
-            >
-              {JSON.stringify(pending.args, null, 2)}
-            </pre>
+            <div style={{ marginTop: 10 }}>
+              <div style={{ fontSize: 10, color: '#8b949e', marginBottom: 4 }}>ПАРАМЕТРЫ ДЕЙСТВИЯ:</div>
+              <pre
+                style={{
+                  background: '#0a0d12',
+                  padding: '8px 10px',
+                  borderRadius: 6,
+                  fontSize: 11,
+                  overflowX: 'auto',
+                  margin: 0,
+                  color: '#7ee787',
+                  border: '1px solid rgba(255, 255, 255, 0.06)',
+                }}
+              >
+                {JSON.stringify(pending.args, null, 2)}
+              </pre>
+            </div>
           )}
         </div>
 
