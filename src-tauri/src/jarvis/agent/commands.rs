@@ -85,7 +85,7 @@ pub async fn agent_execute_action(
 
     // Process specific action through security filters
     match action.as_str() {
-        "open_app" | "launch_app" => {
+        "open_app" | "launch_app" | "open_system_app" => {
             let app_query = args
                 .get("app")
                 .or_else(|| args.get("appId"))

@@ -509,7 +509,7 @@ async function dispatchToolCall(toolName: string, args: Record<string, unknown>)
 export async function executeTool(request: ToolRequest): Promise<ToolResult> {
   const toolDef = findTool(request.toolName);
 
-  // Список чисто интерфейсных инструментов SysForge, которые выполняются во фронтенде
+  // Tools that have handlers in dispatchToolCall and must NOT be forwarded to agent_execute_action
   const isInternalUiTool = [
     'open_app',
     'close_app',
@@ -517,6 +517,28 @@ export async function executeTool(request: ToolRequest): Promise<ToolResult> {
     'set_background',
     'load_skill',
     'system_info_echo',
+    'open_system_app',
+    'open_url',
+    'discover_app',
+    'launch_registered_app',
+    'close_os_app',
+    'schedule_close_app',
+    'ping_host',
+    'traceroute_host',
+    'get_system_status',
+    'get_process_list',
+    'kill_process',
+    'delete_file',
+    'jarvis_recycle_file',
+    'jarvis_analyze_disk',
+    'jarvis_find_duplicates',
+    'jarvis_audit_startup',
+    'jarvis_toggle_startup',
+    'jarvis_optimize_processes',
+    'jarvis_quarantine_process',
+    'lock_screen',
+    'list_available_skills',
+    'propose_new_skill',
   ].includes(request.toolName);
 
   if (isTauri && !isInternalUiTool) {

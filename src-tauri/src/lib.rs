@@ -778,13 +778,18 @@ async fn jarvis_open_system_app(app_id: String) -> Result<String, String> {
     })?;
 
     let task = tokio::task::spawn_blocking(move || {
-        let mut cmd = std::process::Command::new(resolved);
         #[cfg(target_os = "windows")]
         {
             use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000);
+            std::process::Command::new("cmd")
+                .args(["/c", "start", "", resolved])
+                .creation_flags(0x08000000)
+                .spawn()
         }
-        cmd.spawn()
+        #[cfg(not(target_os = "windows"))]
+        {
+            std::process::Command::new(resolved).spawn()
+        }
     });
 
     match task.await {
@@ -962,13 +967,18 @@ async fn jarvis_launch_registered_app(exe_path: String, display_name: String) ->
         return Err(format!("Файл '{}' не существует на диске.", exe_path));
     }
     let task = tokio::task::spawn_blocking(move || {
-        let mut cmd = std::process::Command::new(&exe_path);
         #[cfg(target_os = "windows")]
         {
             use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000);
+            std::process::Command::new("cmd")
+                .args(["/c", "start", "", &exe_path])
+                .creation_flags(0x08000000)
+                .spawn()
         }
-        cmd.spawn()
+        #[cfg(not(target_os = "windows"))]
+        {
+            std::process::Command::new(&exe_path).spawn()
+        }
     });
 
     match task.await {

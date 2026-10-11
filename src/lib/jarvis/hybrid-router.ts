@@ -131,12 +131,16 @@ export async function routeCommand(
   // Сохраняем сообщение пользователя в историю
   sessionHistory.addUser(text);
 
-  // ─── 0. Conversational Bypass (Приветствия, анекдоты, смоллток) ──────────────
+  // ─── 0. Conversational Bypass (Приветствия, анекдоты, смоллток, жалобы, вопросы) ──────────────
   const cleanInput = text.replace(/^(джарвис|jarvis)[,\s]+/i, '').trim();
   const isConversational = /^(привет|здравствуй|хай|салам|доброе утро|добрый день|добрый вечер|как дела|кто ты|расскажи|анекдот|шутк|истори|спасибо|благодарю|hello|hi|hey|how are you|who are you|tell me)/i.test(cleanInput || text);
-  const isExplicitSystemAction = /(открой|запусти|закрой|убей|найди|диск|памят|процесс|пинг|ping|сеть|терминал|очисти|дубликат|удали)/i.test(text);
+  const isExplicitSystemAction = /(открой|запусти|закрой|убей|найди|диск|памят|процесс|пинг|ping|сеть|терминал|очисти|дубликат|удали|покажи|статус)/i.test(text);
+  // Complaints and questions about failures — must go to LLM, not skill matching
+  const isComplaint = /\b(не\s+(открыл|работа|запусти|получи|нашёл|нашел|выполн|сработа|пон[яи]|отвеча|реагиру))|почему\b|зачем\b|что\s+случил|что\s+произошл|в\s+чём\s+дело|не\s+так\b/i.test(text);
+  // Phantom commands that are NOT real voice commands — pure hallucinations from Web Speech API
+  const isPhantomCommand = /\b(прими\s+звонок|позвони|сколько\s+градусов|какая\s+(температура|погода)|включи\s+кондиционер|напиши\s+сообщение|отправь\s+сообщение)\b/i.test(text);
 
-  if (isConversational && !isExplicitSystemAction) {
+  if ((isConversational && !isExplicitSystemAction) || isComplaint || isPhantomCommand) {
     const orchestrator = getOrchestrator();
     try {
       const history = sessionHistory.toOpenAIMessages().slice(0, -1);
@@ -154,6 +158,10 @@ export async function routeCommand(
         fallbackResp = 'Программист ставит на тумбочку два стакана: один с водой — на случай если захочет пить, а второй пустой — на случай если не захочет.';
       } else if (/истори/i.test(text)) {
         fallbackResp = 'Сегодня отличный день для продуктивной работы и покорения новых вершин, сэр.';
+      } else if (isComplaint) {
+        fallbackResp = 'Понимаю, сэр. Попробуйте повторить команду. Если проблема сохранится, проверьте настройки в ⚙️.';
+      } else if (isPhantomCommand) {
+        fallbackResp = 'Эта функция пока недоступна, сэр. Чем ещё могу помочь?';
       }
       sessionHistory.addAssistant(fallbackResp);
       return { response: fallbackResp, toolResults: [], matchedVia: 'llm' };

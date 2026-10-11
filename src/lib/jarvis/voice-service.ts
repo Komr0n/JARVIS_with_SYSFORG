@@ -72,6 +72,8 @@ const MAX_WAKE_WORD_RESTARTS = 100; // Лимит рестартов за одн
 
 const PHANTOM_HALLUCINATIONS = [
   'позвони артуру',
+  'позвони',
+  'прими звонок',
   'включи кондиционер',
   'спасибо за просмотр',
   'редактор субтитров',
@@ -83,11 +85,34 @@ const PHANTOM_HALLUCINATIONS = [
   'thank you for watching',
   'subscribed',
   'please subscribe',
+  'сколько градусов',
+  'какая температура',
+  'какая погода',
+  'напиши сообщение',
+  'отправь сообщение',
+  'позвони маме',
+  'прими вызов',
+  'ответь на звонок',
+  'set an alarm',
+  'set a timer',
+  'play music',
+  'take a photo',
+  'record video',
+  'send a message',
+  'make a call',
+  'привет сири',
+  'ok google',
+  'hey google',
+  'алиса',
+  'маруся',
 ];
 
+/** Detects phrases that Web Speech API hallucinates from silence/noise */
 export function isAcousticHallucination(text: string): boolean {
   const lower = text.toLowerCase().trim();
   if (!lower || lower.length < 2) return true;
+  // Single-word nonsense: very short words from noise
+  if (lower.length <= 2) return true;
   return PHANTOM_HALLUCINATIONS.some((p) => lower.includes(p));
 }
 
@@ -655,7 +680,7 @@ export function getVoiceService(config?: Partial<VoiceServiceConfig>): VoiceServ
     _voiceService = new VoiceService({
       language: 'ru-RU',
       wakeWord: 'джарвис',
-      continuousWakeWord: true,
+      continuousWakeWord: false,
       ttsEnabled: true,
       ttsRate: 1.0,
       ttsPitch: 1.0,
