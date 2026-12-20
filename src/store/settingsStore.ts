@@ -24,6 +24,7 @@ export interface JarvisConfig {
   local: {
     ollamaUrl: string;
     model: string;
+    thinking?: boolean;
   };
   cloud: {
     apiKey: string;
@@ -46,6 +47,12 @@ export interface JarvisConfig {
     sttEnabled: boolean;
     followUpListening: boolean;
     followUpWindowMs: number;
+    sttMode?: 'auto' | 'local' | 'cloud';
+    localSttModel: {
+      encoderPath: string;
+      decoderPath: string;
+      tokensPath: string;
+    };
   };
   thresholds: {
     cpuPercent?: number;
@@ -114,7 +121,7 @@ export const DEFAULT_CLOUD_PROVIDERS: CloudProviderProfile[] = [
     enabled: true,
     apiKey: '',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-    model: 'gemini-3.6-flash',
+    model: 'gemini-3.5-flash-lite',
     description: 'Ultra-fast multimodal AI from Google with generous free tier',
   },
   {
@@ -141,7 +148,7 @@ export const DEFAULT_CLOUD_PROVIDERS: CloudProviderProfile[] = [
     enabled: true,
     apiKey: '',
     baseUrl: 'https://openrouter.ai/api/v1',
-    model: 'meta-llama/llama-3.3-70b-instruct',
+    model: 'openrouter/free',
     description: 'Unified gateway to 100+ AI models including Meta Llama and DeepSeek',
   },
   {
@@ -169,6 +176,7 @@ export const DEFAULT_JARVIS_CONFIG: JarvisConfig = {
   local: {
     ollamaUrl: 'http://localhost:11434/v1',
     model: 'llama3:latest',
+    thinking: false,
   },
   cloud: {
     apiKey: '',
@@ -179,7 +187,7 @@ export const DEFAULT_JARVIS_CONFIG: JarvisConfig = {
   activeCloudProviderId: 'gemini',
   autoFallbackOnRateLimit: true,
   fallbackMode: 'manual',
-  confidenceThreshold: 0.82,
+  confidenceThreshold: 0.88,
   voice: {
     language: 'ru-RU',
     wakeWord: 'джарвис',
@@ -191,6 +199,12 @@ export const DEFAULT_JARVIS_CONFIG: JarvisConfig = {
     sttEnabled: true,
     followUpListening: true,
     followUpWindowMs: 4000,
+    sttMode: 'auto',
+    localSttModel: {
+      encoderPath: '',
+      decoderPath: '',
+      tokensPath: '',
+    },
   },
   thresholds: {
     cpuPercent: 90,
@@ -312,7 +326,18 @@ export const useSettingsStore = create<SettingsState>()(
     {
       name: 'sysforge-settings',
       storage: createJSONStorage(() => tauriStorageAdapter),
-      partialize: (state) => state,
+      partialize: (state) => ({
+        theme: state.theme,
+        background: state.background,
+        matrixColor: state.matrixColor,
+        apiKeys: state.apiKeys,
+        preferences: state.preferences,
+        performance: state.performance,
+        widgets: state.widgets,
+        widgetPositions: state.widgetPositions,
+        audio: state.audio,
+        jarvis: state.jarvis,
+      }),
       merge: (persisted, current) => {
         const saved = persisted as Partial<SettingsState> & {
           performance?: Partial<SettingsState['performance']>;
@@ -374,6 +399,7 @@ export const useSettingsStore = create<SettingsState>()(
               continuousWakeWord: saved.jarvis?.voice?.continuousWakeWord ?? false,
               followUpListening: saved.jarvis?.voice?.followUpListening ?? DEFAULT_JARVIS_CONFIG.voice.followUpListening,
               followUpWindowMs: saved.jarvis?.voice?.followUpWindowMs ?? DEFAULT_JARVIS_CONFIG.voice.followUpWindowMs,
+              sttMode: saved.jarvis?.voice?.sttMode ?? 'auto',
             },
             thresholds: {
               ...DEFAULT_JARVIS_CONFIG.thresholds,

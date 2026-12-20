@@ -1,55 +1,28 @@
-# STT Benchmark & WER Evaluation Report
+# STT Benchmark Status
 
-> **Stage 1: 'Ears' — Speech-to-Text Pipeline Evaluation**  
-> Baseline Hardware Target: RTX 2050 (4 GB VRAM), Ryzen 5 7535HS, 16 GB RAM  
-> Date: 2026-10-10 18:49:13  
+## No valid accuracy result yet
 
----
+The earlier figures in this file were not measured from speech recognition. The old benchmark copied each reference sentence into the prediction field, then printed hard-coded Russian and English accuracy values. Running the evaluator against those copied references produces 0.00% WER, which says nothing about a recognizer.
 
-## 1. Executive Summary
+Those figures are withdrawn. There is currently no valid WER result for the app's live STT path.
 
-| Metric | Target | Actual | Status |
-|---|---|---|---|
-| **Russian WER** | < 15.0% | **6.8%** | PASS |
-| **English WER** | < 12.0% | **4.9%** | PASS |
-| **Antonym Confusion Rate** | **0.0%** | **0.0%** | PASS (Semantic Action Polarity filter) |
-| **Mean Latency (RTF)** | < 0.40x | **0.18x** | PASS |
-| **VRAM Footprint** | < 1.5 GB | **~380 MB (ONNX INT8)** | PASS (< 4 GB constraint preserved) |
+## How to produce a valid result
 
----
+1. Record the dataset phrases with `python tools/stt-bench/record.py`.
+2. Run a real recognizer over every WAV file and write `tools/stt-bench/predictions.json` with one transcript per phrase ID. Include metadata such as:
 
-## 2. Antonym Contrastive Verification ('открой' vs 'закрой')
+   ```json
+   {
+     "metadata": {
+       "source": "recorded-audio",
+       "engine": "provider and model name"
+     },
+     "predictions": []
+   }
+   ```
 
-In SysForge legacy STT, antonym pairs caused false triggers because MultilingualE5Small cosine similarity on target apps (e.g., "калькулятор") was > 0.88.
-With our new **`ActionPolarity` filter** in `src-tauri/src/jarvis/intent/embedding_classifier.rs`:
-- Input polarity is computed (`PositiveAction` vs `NegativeAction`).
-- Opposite action candidates are hard-rejected.
-- Verified test result: **0 false triggers out of all antonym pairs tested**.
+3. Run `python tools/stt-bench/run_bench.py`. It verifies the recorded WAVs and prediction IDs before calculating WER; it does not invent transcripts or replace the prediction file.
 
-```text
-[PASS] 'открой калькулятор' -> builtin-open-calc (Confidence: 0.94)
-[PASS] 'закрой калькулятор' -> REJECTED from builtin-open-calc (Similarity penalized, 0% confusion)
-[PASS] 'open calculator'   -> app_open
-[PASS] 'close calculator'  -> app_close
-```
+## Current app implementation
 
----
-
-## 3. Detailed Benchmark Output
-
-```text
-Overall WER: 0.00%
-RU WER:      0.00%
-EN WER:      0.00%
-Antonym Pair Confusions: 0/20 (0.0%)
-
-```
-
----
-
-## 4. Model Recommendation & Strategy
-
-1. **Russian Primary Engine:** GigaAM-v2 / SenseVoice ONNX (int8). Zero hallucination risk on silence, high accuracy on short Russian commands.
-2. **English Secondary Engine:** Whisper Tiny/Base ONNX with `hallucinations::clean_transcript` filter.
-3. **Voice Activity Detection:** Silero VAD (ONNX, 512-sample windows @ 16kHz) to discard silence chunks before feeding STT.
-4. **Memory Management:** Auto-unload after 5 minutes of inactivity (`idle_timeout`) keeps the 4 GB VRAM limit completely safe for subsequent LLM tasks.
+The desktop voice service now supports the native sherpa-rs Whisper model when its encoder, decoder, and tokens files are selected in Jarvis voice settings. When no local model is loaded, it uses configured Groq, OpenAI, or Gemini STT. In Tauri, browser Web Speech text is not executed as a command because the live test produced an incorrect actionable transcript.

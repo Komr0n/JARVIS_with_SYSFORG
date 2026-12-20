@@ -17,6 +17,8 @@ use voice::{
     voice_is_model_loaded,
     voice_list_devices,
     voice_load_model,
+    voice_find_local_stt_model,
+    voice_find_giga_model,
     voice_start_capture,
     voice_stop_capture,
     voice_transcribe,
@@ -73,7 +75,7 @@ use jarvis::teacher::{
     teacher_save_lesson_note,
 };
 
-use jarvis::intent::{embed_text, match_intent, IntentMatch, PhraseRegistry, SlotSchema};
+use jarvis::intent::{match_intent, IntentMatch, PhraseRegistry, SlotSchema};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -700,37 +702,105 @@ async fn run_terminal_command(command: String) -> Result<String, String> {
 // ─────────────────────────────────────────────────────────────────────────────
 
 #[tauri::command]
-fn jarvis_match_intent(
-    state: State<AppState>,
+async fn jarvis_match_intent(
+    state: State<'_, AppState>,
     text: String,
-) -> Option<IntentMatch> {
-    let registry = state.jarvis_registry.lock().unwrap();
-    match_intent(&text, &registry, 0.45)
+) -> Result<Option<IntentMatch>, String> {
+    let registry_snapshot = state
+        .jarvis_registry
+        .lock()
+        .map_err(|_| "Failed to lock intent registry".to_string())?
+        .clone();
+    tokio::task::spawn_blocking(move || match_intent(&text, &registry_snapshot, 0.45))
+        .await
+        .map_err(|e| format!("Intent match task failed: {}", e))
 }
 
 #[tauri::command]
-fn jarvis_reindex_skill(
-    _state: State<AppState>,
+async fn jarvis_reindex_skill(
+    state: State<'_, AppState>,
     skill_id: String,
+    phrases: Option<Vec<String>>,
+    slots: Option<HashMap<String, SlotSchema>>,
 ) -> Result<(), String> {
-    println!("[JARVIS] Reindexing skill: {}", skill_id);
+    let Some(raw_phrases) = phrases else {
+        // When no phrases are provided, treat as removal of the skill from the index
+        let mut registry = state
+            .jarvis_registry
+            .lock()
+            .map_err(|_| "Failed to lock intent registry".to_string())?;
+        registry.remove_skill(&skill_id);
+        println!("[JARVIS] Removed skill from intent index: {}", skill_id);
+        return Ok(());
+    };
+
+    let embedded = tokio::task::spawn_blocking(move || {
+        let mut out = Vec::new();
+        for p in raw_phrases {
+            let clean = p.trim().to_string();
+            if clean.is_empty() {
+                continue;
+            }
+            let (vector, is_neural) = jarvis::intent::embedding_classifier::embed_text_with_role(&clean, false);
+            out.push(jarvis::intent::phrase_registry::PhraseEmbedding {
+                phrase: clean,
+                vector,
+                is_neural,
+            });
+        }
+        out
+    })
+    .await
+    .map_err(|e| format!("Reindex task failed: {}", e))?;
+
+    let mut registry = state
+        .jarvis_registry
+        .lock()
+        .map_err(|_| "Failed to lock intent registry".to_string())?;
+    registry.replace_skill(&skill_id, embedded, slots);
+    println!("[JARVIS] Reindexed skill: {}", skill_id);
     Ok(())
 }
 
 #[tauri::command]
-fn jarvis_build_intent_index(
-    state: State<AppState>,
+async fn jarvis_build_intent_index(
+    state: State<'_, AppState>,
     skills: Vec<SkillIndexInput>,
+    replace: Option<bool>,
 ) -> Result<(), String> {
-    let mut registry = state.jarvis_registry.lock().unwrap();
-    for skill in skills {
-        for phrase in skill.phrases {
-            let vec = embed_text(&phrase);
-            registry.insert_phrase(&skill.id, phrase, vec);
+    let replace_all = replace.unwrap_or(false);
+    let built = tokio::task::spawn_blocking(move || {
+        let mut entries = Vec::with_capacity(skills.len());
+        for skill in skills {
+            let mut phrases = Vec::new();
+            for p in skill.phrases {
+                let clean = p.trim().to_string();
+                if clean.is_empty() {
+                    continue;
+                }
+                let (vector, is_neural) = jarvis::intent::embedding_classifier::embed_text_with_role(&clean, false);
+                phrases.push(jarvis::intent::phrase_registry::PhraseEmbedding {
+                    phrase: clean,
+                    vector,
+                    is_neural,
+                });
+            }
+            entries.push((skill.id, phrases, skill.slots));
         }
-        if let Some(slots) = skill.slots {
-            registry.register_slots(&skill.id, slots);
-        }
+        entries
+    })
+    .await
+    .map_err(|e| format!("Build intent index task failed: {}", e))?;
+
+    let mut registry = state
+        .jarvis_registry
+        .lock()
+        .map_err(|_| "Failed to lock intent registry".to_string())?;
+    if replace_all {
+        registry.clear();
+    }
+    for (id, phrases, slots) in built {
+        registry.replace_skill(&id, phrases, slots);
     }
     Ok(())
 }
@@ -807,6 +877,8 @@ struct LlmChatRequest {
     headers: std::collections::HashMap<String, String>,
     #[serde(default)]
     body: serde_json::Value,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
 }
 
 #[tauri::command]
@@ -818,7 +890,7 @@ async fn jarvis_llm_request(req: LlmChatRequest) -> Result<serde_json::Value, St
         return Err("Разрешены только https:// или локальный Ollama (localhost)".into());
     }
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(60))
+        .timeout(std::time::Duration::from_millis(req.timeout_ms.unwrap_or(30_000).clamp(1_000, 180_000)))
         .build()
         .map_err(|e| e.to_string())?;
 
@@ -853,6 +925,8 @@ struct WhisperTranscribeRequest {
     audio_base64: String,
     file_name: String,
     mime_type: String,
+    #[serde(default)]
+    prompt: Option<String>,
 }
 
 #[tauri::command]
@@ -875,10 +949,17 @@ async fn jarvis_whisper_transcribe(req: WhisperTranscribeRequest) -> Result<Stri
         .mime_str(&req.mime_type)
         .map_err(|e| e.to_string())?;
 
-    let form = reqwest::multipart::Form::new()
+    let mut form = reqwest::multipart::Form::new()
         .part("file", file_part)
         .text("model", req.model)
-        .text("language", req.language);
+        .text("language", req.language)
+        .text("temperature", "0")
+        .text("response_format", "json");
+    if let Some(prompt) = req.prompt {
+        if !prompt.trim().is_empty() {
+            form = form.text("prompt", prompt);
+        }
+    }
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
@@ -1808,6 +1889,21 @@ fn parse_tracert_args<'a>(args: &'a [&'a str]) -> (Option<u32>, bool, Option<&'a
 // ─────────────────────────────────────────────────────────────────────────────
 
 #[tauri::command]
+fn jarvis_dev_provider_keys() -> Result<std::collections::HashMap<String, String>, String> {
+    if !cfg!(debug_assertions) {
+        return Ok(std::collections::HashMap::new());
+    }
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join(".jarvis-providers.local.json");
+    if !path.exists() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let data = std::fs::read_to_string(path).map_err(|_| "Cannot read local provider settings")?;
+    serde_json::from_str(&data).map_err(|_| "Invalid local provider settings".into())
+}
+
+#[tauri::command]
 fn encrypt_secret(plaintext: String) -> Result<String, String> {
     use base64::Engine;
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&derive_key()));
@@ -2204,7 +2300,7 @@ fn init_content_index_state() -> ContentIndexState {
     let mut b = Schema::builder();
     let path_field = b.add_text_field("path", STRING | STORED);
     let filename_field = b.add_text_field("filename", TEXT | STORED);
-    let content_field = b.add_text_field("content", TEXT | STORED);
+    let content_field = b.add_text_field("content", TEXT);
     let extension_field = b.add_text_field("extension", STRING | STORED);
     let modified_ms_field = b.add_u64_field("modified_ms", STORED | FAST);
     let schema = b.build();
@@ -2215,12 +2311,17 @@ fn init_content_index_state() -> ContentIndexState {
         .join("search-index");
     let _ = std::fs::create_dir_all(&index_dir);
 
-    let index = tantivy::directory::MmapDirectory::open(&index_dir)
+    let disk_index = tantivy::directory::MmapDirectory::open(&index_dir)
         .ok()
-        .and_then(|dir| Index::open_or_create(dir, schema.clone()).ok())
-        .unwrap_or_else(|| Index::create_in_ram(schema.clone()));
-
-    let writer = index.writer(25_000_000).unwrap_or_else(|_| index.writer(5_000_000).unwrap());
+        .and_then(|dir| Index::open_or_create(dir, schema.clone()).ok());
+    let (index, writer) = disk_index
+        .and_then(|index| index.writer(25_000_000).ok().map(|writer| (index, writer)))
+        .unwrap_or_else(|| {
+            eprintln!("[SysForge] File index unavailable, using a temporary in-memory index");
+            let index = Index::create_in_ram(schema);
+            let writer = index.writer(25_000_000).expect("in-memory index writer");
+            (index, writer)
+        });
     let reader = index.reader().unwrap();
 
     ContentIndexState {
@@ -2998,8 +3099,8 @@ fn create_initial_registry() -> PhraseRegistry {
         "check latency".to_string(),
     ];
     for p in ping_phrases {
-        let v = embed_text(&p);
-        reg.insert_phrase("builtin-ping-gateway", p, v);
+        let (v, is_neural) = jarvis::intent::embedding_classifier::embed_text_with_role(&p, false);
+        reg.insert_phrase_typed("builtin-ping-gateway", p, v, is_neural);
     }
     let mut ping_slots = HashMap::new();
     ping_slots.insert(
@@ -3021,8 +3122,8 @@ fn create_initial_registry() -> PhraseRegistry {
         "show info".to_string(),
     ];
     for p in status_phrases {
-        let v = embed_text(&p);
-        reg.insert_phrase("builtin-system-status", p, v);
+        let (v, is_neural) = jarvis::intent::embedding_classifier::embed_text_with_role(&p, false);
+        reg.insert_phrase_typed("builtin-system-status", p, v, is_neural);
     }
 
     let proc_phrases = vec![
@@ -3034,8 +3135,8 @@ fn create_initial_registry() -> PhraseRegistry {
         "task manager".to_string(),
     ];
     for p in proc_phrases {
-        let v = embed_text(&p);
-        reg.insert_phrase("builtin-open-processes", p, v);
+        let (v, is_neural) = jarvis::intent::embedding_classifier::embed_text_with_role(&p, false);
+        reg.insert_phrase_typed("builtin-open-processes", p, v, is_neural);
     }
 
     reg
@@ -3056,7 +3157,7 @@ pub fn run() {
                 timestamp: Instant::now(),
                 interfaces: HashMap::new(),
             }),
-            jarvis_registry: Mutex::new(create_initial_registry()),
+            jarvis_registry: Mutex::new(PhraseRegistry::new()),
             prev_process_network: Mutex::new(PrevProcessNetwork {
                 timestamp: Instant::now(),
                 entries: HashMap::new(),
@@ -3081,6 +3182,18 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 background_system_refresh_loop(handle).await;
             });
+            // Seed initial intent index in background so the window opens immediately
+            let init_handle = app.handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let seeded = create_initial_registry();
+                if let Some(state) = init_handle.try_state::<AppState>() {
+                    if let Ok(mut reg) = state.jarvis_registry.lock() {
+                        if reg.skills.is_empty() {
+                            *reg = seeded;
+                        }
+                    }
+                }
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -3099,6 +3212,7 @@ pub fn run() {
             jarvis_open_system_app,
             jarvis_lock_screen,
             jarvis_llm_request,
+            jarvis_dev_provider_keys,
             jarvis_whisper_transcribe,
             jarvis_find_app,
             jarvis_launch_registered_app,
@@ -3145,6 +3259,8 @@ pub fn run() {
             voice_load_model,
             voice_unload_model,
             voice_is_model_loaded,
+            voice_find_local_stt_model,
+            voice_find_giga_model,
             voice_transcribe,
             voice_init_vad,
             voice_vad_process_chunk,

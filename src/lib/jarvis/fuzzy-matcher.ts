@@ -10,8 +10,17 @@ export interface FuzzyMatch {
   matchedPhrase: string;
 }
 
-const CLOSE_INTENT = /\b(закрой|заверши|убей|останови|выключи|kill|close|stop|quit|выруби)\b/i;
-const OPEN_INTENT = /\b(открой|запусти|старт|включи|launch|open|start|вруби)\b/i;
+const CLOSE_INTENT = /(?:^|[\s,.:;!?])(закрой|заверши|убей|останови|выключи|kill|close|stop|quit|выруби)(?:$|[\s,.:;!?])/i;
+const OPEN_INTENT = /(?:^|[\s,.:;!?])(открой|запусти|старт|включи|launch|open|start|вруби)(?:$|[\s,.:;!?])/i;
+
+function normalizeForMatch(s: string): string {
+  return s
+    .trim()
+    .toLowerCase()
+    .replace(/[.,!?;:«»"'…()[\]{}]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 /**
  * Расчёт коэффициента схожести строк по расстоянию Левенштейна (0..100).
@@ -67,7 +76,7 @@ export function wordOverlapScore(inputWords: string[], cmdWords: string[]): numb
  * Поиск наилучшего совпадения навыка по нечёткому сравнению.
  */
 export function fuzzyMatch(text: string, skills: Skill[]): FuzzyMatch | null {
-  const phrase = text.trim().toLowerCase();
+  const phrase = normalizeForMatch(text);
   if (!phrase) return null;
   const phraseWords = phrase.split(/\s+/);
   const wantsClose = CLOSE_INTENT.test(phrase);
@@ -90,7 +99,8 @@ export function fuzzyMatch(text: string, skills: Skill[]): FuzzyMatch | null {
 
     const phrases = [...(skill.phrases.ru || []), ...(skill.phrases.en || [])];
     for (const cmdPhrase of phrases) {
-      const cp = cmdPhrase.trim().toLowerCase();
+      const cp = normalizeForMatch(cmdPhrase);
+      if (!cp) continue;
       const score =
         ratio(phrase, cp) * 0.6 + wordOverlapScore(phraseWords, cp.split(/\s+/)) * 0.4;
 

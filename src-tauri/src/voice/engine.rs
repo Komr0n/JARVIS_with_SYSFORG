@@ -6,6 +6,52 @@ use sherpa_rs::moonshine::{MoonshineConfig, MoonshineRecognizer};
 use sherpa_rs::sense_voice::{SenseVoiceConfig, SenseVoiceRecognizer};
 use sherpa_rs::whisper::{WhisperConfig, WhisperRecognizer};
 use sherpa_rs::zipformer::{ZipFormer, ZipFormerConfig};
+use sherpa_rs::sherpa_rs_sys as ffi;
+use std::ffi::{CStr, CString};
+
+// GigaAM is a NeMo CTC model. The C API supports it directly.
+struct GigaRecognizer(*const ffi::SherpaOnnxOfflineRecognizer);
+unsafe impl Send for GigaRecognizer {}
+
+impl GigaRecognizer {
+    fn new(model: &Path, tokens: &Path) -> Result<Self, SttError> {
+        let model = CString::new(model.to_string_lossy().as_bytes()).map_err(|e| SttError::InitError(e.to_string()))?;
+        let tokens = CString::new(tokens.to_string_lossy().as_bytes()).map_err(|e| SttError::InitError(e.to_string()))?;
+        let cpu = CString::new("cpu").unwrap();
+        let greedy = CString::new("greedy_search").unwrap();
+        unsafe {
+            let mut config: ffi::SherpaOnnxOfflineRecognizerConfig = std::mem::zeroed();
+            config.feat_config.sample_rate = 16000;
+            config.feat_config.feature_dim = 80;
+            config.model_config.nemo_ctc.model = model.as_ptr();
+            config.model_config.tokens = tokens.as_ptr();
+            config.model_config.provider = cpu.as_ptr();
+            config.model_config.num_threads = 4;
+            config.decoding_method = greedy.as_ptr();
+            let ptr = ffi::SherpaOnnxCreateOfflineRecognizer(&config);
+            if ptr.is_null() { return Err(SttError::InitError("GigaAM initialization failed".into())); }
+            Ok(Self(ptr))
+        }
+    }
+
+    fn transcribe(&self, samples: &[f32]) -> String {
+        unsafe {
+            let stream = ffi::SherpaOnnxCreateOfflineStream(self.0);
+            if stream.is_null() { return String::new(); }
+            ffi::SherpaOnnxAcceptWaveformOffline(stream, 16000, samples.as_ptr(), samples.len() as i32);
+            ffi::SherpaOnnxDecodeOfflineStream(self.0, stream);
+            let result = ffi::SherpaOnnxGetOfflineStreamResult(stream);
+            let text = if result.is_null() || (*result).text.is_null() { String::new() }
+                else { CStr::from_ptr((*result).text).to_string_lossy().into_owned() };
+            if !result.is_null() { ffi::SherpaOnnxDestroyOfflineRecognizerResult(result); }
+            ffi::SherpaOnnxDestroyOfflineStream(stream);
+            text
+        }
+    }
+}
+impl Drop for GigaRecognizer {
+    fn drop(&mut self) { unsafe { ffi::SherpaOnnxDestroyOfflineRecognizer(self.0) } }
+}
 
 use super::hallucinations::{clean_transcript, is_hallucination};
 
@@ -33,6 +79,7 @@ impl std::error::Error for SttError {}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum SttModelConfig {
+    GigaAM { model: PathBuf, tokens: PathBuf },
     Whisper {
         encoder: PathBuf,
         decoder: PathBuf,
@@ -76,6 +123,7 @@ fn default_true() -> bool {
 }
 
 enum ActiveRecognizer {
+    GigaAM(GigaRecognizer),
     Whisper(WhisperRecognizer),
     SenseVoice(SenseVoiceRecognizer),
     ZipFormer(ZipFormer),
@@ -101,6 +149,84 @@ impl Default for SttEngine {
     fn default() -> Self {
         Self::new(Duration::from_secs(300)) // 5 minute default idle unload
     }
+}
+
+/// Prepare 16 kHz mono audio for Whisper/ASR:
+/// 1. Check for pure silence.
+/// 2. Trim leading/trailing silence while preserving a 150ms margin around speech.
+/// 3. Gently peak-normalize quiet microphone input without amplifying silence.
+fn preprocess_audio_for_asr(sample_rate: u32, samples: &[f32]) -> Option<Vec<f32>> {
+    if samples.is_empty() {
+        return None;
+    }
+
+    let frame_len = ((sample_rate as usize) / 50).max(1); // 20ms frames
+    let margin_samples = ((sample_rate as usize) * 15) / 100; // 150ms guard margin
+
+    // Compute overall peak & RMS
+    let mut peak = 0.0f32;
+    let mut sum_sq = 0.0f64;
+    for &s in samples {
+        let a = s.abs();
+        if a > peak {
+            peak = a;
+        }
+        sum_sq += (s as f64) * (s as f64);
+    }
+    let rms = (sum_sq / samples.len() as f64).sqrt() as f32;
+
+    // Discard pure digital silence, mouse clicks, or ultra-quiet background hum
+    if peak < 0.018 || rms < 0.004 {
+        return None;
+    }
+
+    // Dynamic frame threshold: above noise floor, below quiet speech
+    let frame_threshold = (peak * 0.05).clamp(0.008, 0.03);
+    let mut start_idx = 0usize;
+    let mut end_idx = samples.len();
+
+    let mut found_start = false;
+    for (frame_i, chunk) in samples.chunks(frame_len).enumerate() {
+        let f_rms = (chunk.iter().map(|&s| (s * s) as f64).sum::<f64>() / chunk.len() as f64).sqrt() as f32;
+        if f_rms >= frame_threshold {
+            start_idx = (frame_i * frame_len).saturating_sub(margin_samples);
+            found_start = true;
+            break;
+        }
+    }
+    if !found_start {
+        return None;
+    }
+
+    let total_frames = (samples.len() + frame_len - 1) / frame_len;
+    for frame_i in (0..total_frames).rev() {
+        let s = frame_i * frame_len;
+        let e = (s + frame_len).min(samples.len());
+        let chunk = &samples[s..e];
+        let f_rms = (chunk.iter().map(|&x| (x * x) as f64).sum::<f64>() / chunk.len() as f64).sqrt() as f32;
+        if f_rms >= frame_threshold {
+            end_idx = (e + margin_samples).min(samples.len());
+            break;
+        }
+    }
+
+    // Require at least 300ms of speech after trimming so breaths/clicks never hit Whisper
+    if end_idx <= start_idx || (end_idx - start_idx) < (sample_rate as usize * 3 / 10) {
+        return None;
+    }
+
+    let mut processed = samples[start_idx..end_idx].to_vec();
+
+    // Gently normalize quiet speech up to ~0.7 peak (max 12x gain so noise doesn't explode)
+    let trimmed_peak = processed.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+    if trimmed_peak > 0.01 && trimmed_peak < 0.5 {
+        let gain = (0.7 / trimmed_peak).min(12.0);
+        for x in &mut processed {
+            *x = (*x * gain).clamp(-1.0, 1.0);
+        }
+    }
+
+    Some(processed)
 }
 
 impl SttEngine {
@@ -155,6 +281,11 @@ impl SttEngine {
         self.unload();
 
         let recognizer = match &config {
+            SttModelConfig::GigaAM { model, tokens } => {
+                Self::verify_path(model)?;
+                Self::verify_path(tokens)?;
+                ActiveRecognizer::GigaAM(GigaRecognizer::new(model, tokens)?)
+            }
             SttModelConfig::Whisper {
                 encoder,
                 decoder,
@@ -170,7 +301,12 @@ impl SttEngine {
                 w_cfg.decoder = dec_str;
                 w_cfg.tokens = tok_str;
                 w_cfg.language = language.clone();
-                w_cfg.num_threads = Some(2);
+                // sherpa-onnx recommends 300 frames for multilingual models (e.g. ru) and 50 for English
+                w_cfg.tail_paddings = Some(if language.starts_with("en") { 50 } else { 300 });
+                let threads = std::thread::available_parallelism()
+                    .map(|n| n.get().clamp(2, 6) as i32)
+                    .unwrap_or(4);
+                w_cfg.num_threads = Some(threads);
 
                 let r = WhisperRecognizer::new(w_cfg)
                     .map_err(|e| SttError::InitError(format!("Whisper init failed: {}", e)))?;
@@ -261,20 +397,30 @@ impl SttEngine {
         let recognizer = self.recognizer.as_mut().ok_or(SttError::NoModelLoaded)?;
 
         let start = Instant::now();
+        let Some(prepared) = preprocess_audio_for_asr(sample_rate, samples) else {
+            return Ok(TranscriptionOutput {
+                raw_text: String::new(),
+                clean_text: String::new(),
+                is_hallucination: true,
+                latency_ms: start.elapsed().as_millis() as u64,
+            });
+        };
+
         let raw_text = match recognizer {
+            ActiveRecognizer::GigaAM(giga) => giga.transcribe(&prepared),
             ActiveRecognizer::Whisper(w) => {
-                let res = w.transcribe(sample_rate, samples);
+                let res = w.transcribe(sample_rate, &prepared);
                 res.text
             }
             ActiveRecognizer::SenseVoice(sv) => {
-                let res = sv.transcribe(sample_rate, samples);
+                let res = sv.transcribe(sample_rate, &prepared);
                 res.text
             }
             ActiveRecognizer::ZipFormer(zf) => {
-                zf.decode(sample_rate, samples.to_vec())
+                zf.decode(sample_rate, prepared)
             }
             ActiveRecognizer::Moonshine(ms) => {
-                let res = ms.transcribe(sample_rate, samples);
+                let res = ms.transcribe(sample_rate, &prepared);
                 res.text
             }
         };

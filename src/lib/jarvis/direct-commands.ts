@@ -21,24 +21,25 @@ function prog(pattern: string): RegExp {
 // ─── Нормализация речи (фонетические ошибки распознавания) ─────────────────
 
 const SPEECH_FIXES: [RegExp, string][] = [
-  // Частые ошибки распознавания русской речи
+  // Частые ошибки распознавания русской речи (Cyrillic-safe boundaries!)
   [/калькулятар/gi, 'калькулятор'],
   [/калкулятор/gi, 'калькулятор'],
   [/кальк[уі]лятор/gi, 'калькулятор'],
+  [/(?<![а-яёa-z])кальк(?![а-яёa-z])/gi, 'калькулятор'],
   [/блакнот/gi, 'блокнот'],
   [/блокнод/gi, 'блокнот'],
   [/праводник/gi, 'проводник'],
-  [/телеграмм?а?/gi, 'телеграм'],
+  [/телеграмм[ауеом]?(?![а-яёa-z])/gi, 'телеграм'],
+  [/телеграма(?![а-яёa-z])/gi, 'телеграм'],
   [/діспетчер/gi, 'диспетчер'],
   [/диспечер/gi, 'диспетчер'],
   [/паинт/gi, 'paint'],
-  [/кальк/gi, 'калькулятор'],
   // Ошибки в глаголах
-  [/аткрой/gi, 'открой'],
-  [/закрый/gi, 'закрой'],
-  [/запусті/gi, 'запусти'],
-  [/пакажи/gi, 'покажи'],
-  [/поіщи/gi, 'поищи'],
+  [/(?<![а-яёa-z])аткрой(?![а-яёa-z])/gi, 'открой'],
+  [/(?<![а-яёa-z])закрый(?![а-яёa-z])/gi, 'закрой'],
+  [/(?<![а-яёa-z])запусті(?![а-яёa-z])/gi, 'запусти'],
+  [/(?<![а-яёa-z])пакажи(?![а-яёa-z])/gi, 'покажи'],
+  [/(?<![а-яёa-z])поіщи(?![а-яёa-z])/gi, 'поищи'],
   // Ютуб варианты
   [/ютюб/gi, 'ютуб'],
   [/ю[тд]у[бп]/gi, 'ютуб'],
@@ -148,16 +149,32 @@ const APPS: AppDef[] = [
 const OPEN_VERBS = 'открой|запусти|старт|включи|launch|open|start';
 const CLOSE_VERBS = 'закрой|заверши|убей|останови|выключи|ликвидируй|погаси|kill|close|stop|quit';
 
+const GENERIC_STANDALONE_SKIP = new Set(['музыка', 'интернет', 'проигрыватель', 'browser']);
+const CLOSE_STOP_WORDS = new Set([
+  'все', 'всё', 'это', 'тут', 'здесь', 'там', 'окно', 'окна', 'вкладку',
+  'звук', 'микрофон', 'голос', 'речь', 'тему', 'фон', 'режим', 'таймер',
+  'музыку', 'музыка', 'песню', 'видео', 'компьютер', 'комп', 'пк', 'ноутбук',
+  'себя', 'чат', 'уведомления', 'настройки', 'экран', 'монитор', 'подсветку',
+  'на', 'по', 'за', 'из', 'от', 'до', 'во', 'со', 'ко', 'не', 'ни', 'бы', 'же', 'ли', 'то', 'об', 'ну', 'да', 'нет', 'или', 'мне', 'мой', 'моя', 'его', 'её', 'их',
+  'all', 'everything', 'this', 'that', 'window', 'sound', 'audio', 'mic', 'pc', 'the', 'my', 'on', 'in', 'to', 'at', 'of',
+]);
+
 function buildAppCommands(): DirectCommandPattern[] {
   const result: DirectCommandPattern[] = [];
   for (const app of APPS) {
-    const aliasGroup = app.aliases.join('|');
+    // Sort longer aliases first so multi-word aliases match before substrings
+    const sortedAliases = [...app.aliases].sort((a, b) => b.length - a.length);
+    const aliasGroup = sortedAliases.join('|');
+    const standaloneAliases = sortedAliases.filter((a) => !GENERIC_STANDALONE_SKIP.has(a));
+    const standaloneGroup = standaloneAliases.join('|');
+    const openPatterns: RegExp[] = [
+      prog(`(?:^|[\\s,.:;!?])(${OPEN_VERBS})\\s+(?:пожалуйста\\s+)?(?:мне\\s+)?(?:все\\s+)?(?:программ[ууы]\\s+|приложени[ея]\\s+|окн[оа]\\s+)?(${aliasGroup})(?:$|[\\s,.:;!?])`),
+    ];
+    if (standaloneGroup) {
+      openPatterns.push(prog(`^(${standaloneGroup})$`));
+    }
     result.push({
-      patterns: [
-        prog(`(${OPEN_VERBS})\\s+(?:все\\s+)?(?:программ[ууы]\\s+|приложени[ея]\\s+|окн[оа]\\s+)?(${aliasGroup})`),
-        prog(`^(${aliasGroup})$`),
-        prog(`(${OPEN_VERBS})\\s+.*\\b(${aliasGroup})`),
-      ],
+      patterns: openPatterns,
       handler: () => ({
         toolName: app.kind === 'url' ? 'open_url' : 'open_system_app',
         args: app.kind === 'url' ? { url: app.urlOrNothing } : { appId: app.appId, displayName: app.displayName },
@@ -166,9 +183,8 @@ function buildAppCommands(): DirectCommandPattern[] {
     });
     result.push({
       patterns: [
-        prog(`(${CLOSE_VERBS})\\s+(?:все\\s+)?(?:программы?\\s+|приложени[ея]\\s+|окн[оа]\\s+)?(?:процесс[ыа]?\\s+)?(${aliasGroup})`),
-        prog(`(${CLOSE_VERBS})\\s+.*\\b(${aliasGroup})`),
-        prog(`\\b(${aliasGroup})\\b.*\\s+(${CLOSE_VERBS})`),
+        prog(`(?:^|[\\s,.:;!?])(${CLOSE_VERBS})\\s+(?:пожалуйста\\s+)?(?:все\\s+)?(?:программы?\\s+|приложени[ея]\\s+|окн[оа]\\s+)?(?:процесс[ыа]?\\s+)?(${aliasGroup})(?:$|[\\s,.:;!?])`),
+        prog(`(?:^|[\\s,.:;!?])(${aliasGroup})\\s+(${CLOSE_VERBS})(?:$|[\\s,.:;!?])`),
       ],
       handler: () => ({
         toolName: 'close_os_app',
@@ -285,10 +301,11 @@ const DIRECT_COMMANDS: DirectCommandPattern[] = [
   },
   {
     patterns: [
-      prog('(поищи|поиск|найди|search for|google for)\\s+(.+)'),
+      prog('(?:^|[\\s,.:;!?])(поищи|найди|search for|google for)\\s+(.+)'),
+      prog('^(?:поиск)\\s+(?!дубликат|дубл|файл)(.+)'),
     ],
     handler: (m) => {
-      const query = (m[2] || '').trim();
+      const query = (m[2] || m[1] || '').trim();
       return {
         toolName: 'open_url',
         args: { url: `https://www.google.com/search?q=${encodeURIComponent(query)}` },
@@ -527,7 +544,7 @@ const DIRECT_COMMANDS: DirectCommandPattern[] = [
     ],
     handler: () => ({
       toolName: 'open_app',
-      args: { appId: 'log' },
+      args: { appId: 'logs' },
       displayText: 'Открываю просмотрщик логов.',
     }),
   },
@@ -560,7 +577,7 @@ const DIRECT_COMMANDS: DirectCommandPattern[] = [
   // ── Системная информация ──────────────────────────────────────────────────────
   {
     patterns: [
-      prog('(статус|состояние|как|how is|status of)\\s+(система|system|cpu|процессор|память|озу)'),
+      prog('(статус|состояние|как|how is|status of)\\s+(систем[аыеу]|system|cpu|процессор[а]?|памят[ьи]|озу)'),
       prog('(что с (железом|системой)|system status|покажи систему)'),
       prog('^(статус|состояние системы)$'),
     ],
@@ -734,23 +751,27 @@ const DIRECT_COMMANDS: DirectCommandPattern[] = [
   },
 ];
 
-/** Очистить фразу от wake words, обращений и вежливых слов */
+/** Очистить фразу от wake words, обращений, пунктуации и вежливых слов */
 function cleanQuery(text: string): string {
   return text
     .trim()
     .toLowerCase()
+    // Удаляем завершающую пунктуацию (Whisper всегда ставит точку/вопрос/восклицательный знак)
+    .replace(/[.,!?;:…]+$/g, '')
     // Удаляем начальные обращения: джарвис, jarvis, жарвис, эй, слушай
-    .replace(/^(эй\s+|hey\s+)?(джарвис|джарвес|дарвис|jarvis|жарвис|джарвіс|jarvis:)\s*[,:\s]*/i, '')
-    // Удаляем вежливые вводные
-    .replace(/^(пожалуйста|пж|пожалуйсто|please|can you|could you)\s+/i, '')
-    .replace(/\s+(пожалуйста|пж|please)$/i, '')
+    .replace(/^(эй[\s,]+|hey[\s,]+|слушай[\s,]+)?(джарвис|джарвес|дарвис|jarvis|жарвис|джарвіс|jarvis:)[\s,:.;!?-]*/i, '')
+    // Удаляем вежливые вводные и хвостовую пунктуацию ещё раз
+    .replace(/^(пожалуйста|пж|пожалуйсто|please|can you|could you)[\s,]+/i, '')
+    .replace(/[\s,]+(пожалуйста|пж|please)$/i, '')
+    .replace(/[.,!?;:…]+$/g, '')
+    .replace(/^[,.\s]+/, '')
     .trim();
 }
 
 // ─── Основная функция матчинга ────────────────────────────────────────────────
 
 export function directMatch(text: string): DirectCommandMatch | null {
-  const raw = text.trim().toLowerCase();
+  const raw = text.trim().toLowerCase().replace(/[.,!?;:…]+$/g, '').trim();
   const cleaned = cleanQuery(text);
   // Normalize common speech recognition errors
   const normalizedRaw = normalizeSpeech(raw);
@@ -766,6 +787,11 @@ export function directMatch(text: string): DirectCommandMatch | null {
         const m = candidate.match(pattern);
         if (m) {
           const result = cmd.handler(m, candidate);
+          // Skip universal close fallback for generic Russian prepositions/pronouns/stop words or tiny fragments
+          if (result.toolName === 'close_os_app') {
+            const rawTarget = String(result.args.appName || '').toLowerCase().replace(/\.exe$/i, '').trim();
+            if (!rawTarget || rawTarget.length < 3 || CLOSE_STOP_WORDS.has(rawTarget)) continue;
+          }
           return { ...result, confidence: 1.0 };
         }
       }

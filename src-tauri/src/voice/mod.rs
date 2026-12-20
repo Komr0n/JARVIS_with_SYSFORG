@@ -88,12 +88,196 @@ pub fn voice_get_captured_samples(clear: bool) -> Vec<f32> {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalSttModelPaths {
+    pub encoder_path: String,
+    pub decoder_path: String,
+    pub tokens_path: String,
+    pub model_name: String,
+    #[serde(default)]
+    pub model_type: Option<String>,
+    #[serde(default)]
+    pub model_path: Option<String>,
+}
+
 #[tauri::command]
-pub fn voice_load_model(config: SttModelConfig) -> Result<(), String> {
-    let mut stt = STT_STATE
-        .lock()
-        .map_err(|_| "Failed to acquire STT lock".to_string())?;
-    stt.load_model(config).map_err(|e| e.to_string())
+pub fn voice_find_giga_model() -> Option<LocalSttModelPaths> {
+    let mut roots = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.push(cwd.join("models/stt/gigaam"));
+        if let Some(parent) = cwd.parent() { roots.push(parent.join("models/stt/gigaam")); }
+    }
+    if let Some(data) = dirs::data_dir() { roots.push(data.join("sysforge/models/stt/gigaam")); }
+    for root in roots {
+        for entry in walkdir::WalkDir::new(root).max_depth(3).into_iter().filter_map(Result::ok) {
+            if !entry.file_type().is_dir() { continue; }
+            let files: Vec<PathBuf> = match std::fs::read_dir(entry.path()) {
+                Ok(it) => it.flatten().map(|e| e.path()).collect(),
+                Err(_) => continue,
+            };
+            let model = files.iter().find(|p| p.file_name().and_then(|s| s.to_str()).map(|s| s == "model.int8.onnx" || s == "model.onnx").unwrap_or(false));
+            let tokens = files.iter().find(|p| p.file_name().and_then(|s| s.to_str()) == Some("tokens.txt"));
+            if let (Some(model), Some(tokens)) = (model, tokens) {
+                return Some(LocalSttModelPaths {
+                    encoder_path: String::new(), decoder_path: String::new(),
+                    tokens_path: tokens.to_string_lossy().into_owned(),
+                    model_name: "GigaAM Russian".into(), model_type: Some("GigaAM".into()),
+                    model_path: Some(model.to_string_lossy().into_owned()),
+                });
+            }
+        }
+    }
+    None
+}
+
+fn find_whisper_files_in_dir(dir: &std::path::Path) -> Option<LocalSttModelPaths> {
+    if !dir.is_dir() {
+        return None;
+    }
+    let entries: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .collect();
+
+    // Find tokens file
+    let tokens = entries.iter().find(|p| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.to_lowercase().ends_with("tokens.txt"))
+            .unwrap_or(false)
+    })?;
+
+    // Prefer quantized weights for faster local inference and lower memory use.
+    let pick_onnx = |kind: &str| -> Option<PathBuf> {
+        let matches: Vec<&PathBuf> = entries
+            .iter()
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| {
+                        let l = n.to_lowercase();
+                        l.ends_with(".onnx") && l.contains(kind)
+                    })
+                    .unwrap_or(false)
+            })
+            .collect();
+        matches
+            .iter()
+            .find(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(".int8.")
+            })
+            .or_else(|| matches.first())
+            .map(|p| (*p).clone())
+    };
+
+    let encoder = pick_onnx("encoder")?;
+    let decoder = pick_onnx("decoder")?;
+    let dir_name = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("whisper")
+        .to_string();
+
+    // Skip English-only models if looking for multilingual STT
+    if dir_name.to_lowercase().ends_with(".en") {
+        return None;
+    }
+
+    Some(LocalSttModelPaths {
+        model_type: None,
+        model_path: None,
+        encoder_path: encoder.to_string_lossy().to_string(),
+        decoder_path: decoder.to_string_lossy().to_string(),
+        tokens_path: tokens.to_string_lossy().to_string(),
+        model_name: dir_name,
+    })
+}
+
+fn scan_stt_models_recursive(root: &std::path::Path, max_depth: usize) -> Option<LocalSttModelPaths> {
+    if !root.is_dir() {
+        return None;
+    }
+    if let Some(found) = find_whisper_files_in_dir(root) {
+        return Some(found);
+    }
+    if max_depth == 0 {
+        return None;
+    }
+    let mut subdirs: Vec<PathBuf> = std::fs::read_dir(root)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    // Prefer larger/better models when multiple exist (medium > small > base > tiny)
+    subdirs.sort_by(|a, b| {
+        let rank = |p: &PathBuf| {
+            let s = p.to_string_lossy().to_lowercase();
+            if s.contains("large") || s.contains("turbo") { 0 }
+            else if s.contains("medium") { 1 }
+            else if s.contains("small") { 2 }
+            else if s.contains("base") { 3 }
+            else if s.contains("tiny") { 4 }
+            else { 5 }
+        };
+        rank(a).cmp(&rank(b))
+    });
+    for sub in subdirs {
+        if let Some(found) = scan_stt_models_recursive(&sub, max_depth - 1) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+#[tauri::command]
+pub fn voice_find_local_stt_model() -> Option<LocalSttModelPaths> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.push(cwd.join("models").join("stt"));
+        if let Some(parent) = cwd.parent() {
+            roots.push(parent.join("models").join("stt"));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let mut cur = exe.parent();
+        for _ in 0..4 {
+            if let Some(dir) = cur {
+                roots.push(dir.join("models").join("stt"));
+                cur = dir.parent();
+            } else {
+                break;
+            }
+        }
+    }
+    if let Some(data) = dirs::data_dir() {
+        roots.push(data.join("sysforge").join("models").join("stt"));
+    }
+
+    for root in roots {
+        if let Some(found) = scan_stt_models_recursive(&root, 4) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+#[tauri::command]
+pub async fn voice_load_model(config: SttModelConfig) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let mut stt = STT_STATE
+            .lock()
+            .map_err(|_| "Failed to acquire STT lock".to_string())?;
+        stt.load_model(config).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("STT load task failed: {}", e))?
 }
 
 #[tauri::command]
@@ -115,11 +299,15 @@ pub fn voice_is_model_loaded() -> bool {
 }
 
 #[tauri::command]
-pub fn voice_transcribe(samples: Vec<f32>) -> Result<TranscriptionOutput, String> {
-    let mut stt = STT_STATE
-        .lock()
-        .map_err(|_| "Failed to acquire STT lock".to_string())?;
-    stt.transcribe(16_000, &samples).map_err(|e| e.to_string())
+pub async fn voice_transcribe(samples: Vec<f32>) -> Result<TranscriptionOutput, String> {
+    tokio::task::spawn_blocking(move || {
+        let mut stt = STT_STATE
+            .lock()
+            .map_err(|_| "Failed to acquire STT lock".to_string())?;
+        stt.transcribe(16_000, &samples).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("STT transcribe task failed: {}", e))?
 }
 
 #[tauri::command]
@@ -158,11 +346,23 @@ pub fn voice_clean_transcript(text: String) -> String {
 // ---------------- TTS & Playback Commands ----------------
 
 #[tauri::command]
-pub fn voice_tts_synthesize(request: TtsSynthesizeRequest) -> Result<TtsAudioResult, String> {
-    let engine = TTS_ENGINE
+pub async fn voice_tts_synthesize(app: tauri::AppHandle, request: TtsSynthesizeRequest) -> Result<TtsAudioResult, String> {
+    use tauri::Manager;
+    let bundled = app.path().resource_dir().ok().map(|p| p.join("tts-piper"));
+    tokio::task::spawn_blocking(move || {
+    let mut engine = TTS_ENGINE
         .lock()
         .map_err(|e| format!("Failed to lock TTS engine: {}", e))?;
-    engine.synthesize(&request)
+    let root = bundled.filter(|p| p.join("ru_RU-dmitri-medium.onnx").is_file())
+        .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../models/tts/vits-piper-ru_RU-dmitri-medium"));
+    engine.ensure_piper(&root)?;
+    let result = engine.synthesize(&request)?;
+    if result.engine_used == "synthetic-preview" {
+        return Err("Русская модель озвучивания недоступна".into());
+    }
+    Ok(result)
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

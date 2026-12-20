@@ -2,7 +2,9 @@
 // Запись аудио с микрофона + анализатор громкости (AudioContext) + VAD (детектор тишины)
 
 export interface AudioRecorderEvents {
+  meterOnly?: boolean;
   onVolume?: (volume: number) => void; // 0..100
+  onSpeechStart?: () => void;
   onSilence?: () => void;
 }
 
@@ -12,12 +14,17 @@ export class AudioRecorder {
   private audioCtx: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
   private chunks: Blob[] = [];
-  private animFrameId: number | null = null;
+  private meterIntervalId: ReturnType<typeof setInterval> | null = null;
   private silenceTimer: ReturnType<typeof setTimeout> | null = null;
   private isRecording = false;
+  private hasUserSpoken = false;
 
   get recording(): boolean {
     return this.isRecording;
+  }
+
+  get speechDetected(): boolean {
+    return this.hasUserSpoken;
   }
 
   async start(events: AudioRecorderEvents = {}): Promise<boolean> {
@@ -38,16 +45,21 @@ export class AudioRecorder {
 
     this.chunks = [];
     this.isRecording = true;
+    this.hasUserSpoken = false;
 
     // 1. MediaRecorder
-    try {
-      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-        ? 'audio/webm;codecs=opus'
-        : MediaRecorder.isTypeSupported('audio/webm')
-        ? 'audio/webm'
-        : 'audio/ogg';
+    if (!events.meterOnly) try {
+      const supportedMimeType = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/ogg;codecs=opus',
+        'audio/ogg',
+        'audio/mp4',
+      ].find((type) => MediaRecorder.isTypeSupported(type));
 
-      this.mediaRecorder = new MediaRecorder(this.mediaStream, { mimeType });
+      this.mediaRecorder = supportedMimeType
+        ? new MediaRecorder(this.mediaStream, { mimeType: supportedMimeType })
+        : new MediaRecorder(this.mediaStream);
       this.mediaRecorder.ondataavailable = (e) => {
         if (e.data.size > 0) this.chunks.push(e.data);
       };
@@ -65,13 +77,12 @@ export class AudioRecorder {
       }
       const source = this.audioCtx.createMediaStreamSource(this.mediaStream);
       this.analyser = this.audioCtx.createAnalyser();
-      this.analyser.fftSize = 256;
-      this.analyser.smoothingTimeConstant = 0.3;
+      this.analyser.fftSize = 1024;
+      this.analyser.smoothingTimeConstant = 0;
       source.connect(this.analyser);
 
-      const bufferLength = this.analyser.frequencyBinCount;
-      const dataArray = new Uint8Array(bufferLength);
-      let hasUserSpoken = false;
+      const dataArray = new Float32Array(this.analyser.fftSize);
+      let speechFrames = 0;
 
       const updateMeter = () => {
         if (!this.isRecording || !this.analyser) return;
@@ -80,35 +91,42 @@ export class AudioRecorder {
           this.audioCtx.resume().catch(() => {});
         }
 
-        this.analyser.getByteFrequencyData(dataArray);
-        let sum = 0;
-        for (let i = 0; i < bufferLength; i++) {
-          sum += dataArray[i];
-        }
-        const avg = sum / bufferLength;
-        const volume = Math.min(100, Math.round((avg / 128) * 100));
+        // Time-domain RMS tracks quiet speech more reliably than averaging FFT bins.
+        this.analyser.getFloatTimeDomainData(dataArray);
+        let sumSquares = 0;
+        for (let i = 0; i < dataArray.length; i++) sumSquares += dataArray[i] * dataArray[i];
+        const rms = Math.sqrt(sumSquares / dataArray.length);
+        const volume = Math.min(100, Math.round(rms * 500));
 
         events.onVolume?.(volume);
 
-        // VAD: порог человеческой речи (значение 12 фильтрует фоновый шум)
-        if (volume > 12) {
-          hasUserSpoken = true;
+        // Require 4 consecutive frames (~200ms) above noise floor so clicks/breathing/echo tails do not trigger VAD.
+        if (rms > 0.015) {
+          speechFrames++;
+          if (speechFrames >= 4 && !this.hasUserSpoken) {
+            this.hasUserSpoken = true;
+            events.onSpeechStart?.();
+          }
           if (this.silenceTimer) {
             clearTimeout(this.silenceTimer);
             this.silenceTimer = null;
           }
-        } else if (hasUserSpoken && !this.silenceTimer) {
-          // Тишина ПОСЛЕ того как пользователь заговорил — ставим таймер на 2 сек
+        } else {
+          speechFrames = 0;
+          if (!this.hasUserSpoken || this.silenceTimer) {
+            return;
+          }
+          // Тишина ПОСЛЕ того как пользователь заговорил — финализируем через 1.3 сек
           this.silenceTimer = setTimeout(() => {
             if (this.isRecording) {
               events.onSilence?.();
             }
-          }, 2000);
+          }, 1300);
         }
-
-        this.animFrameId = requestAnimationFrame(updateMeter);
       };
 
+      // Use setInterval instead of requestAnimationFrame so VAD keeps working in background tabs/windows
+      this.meterIntervalId = setInterval(updateMeter, 50);
       updateMeter();
     } catch (e) {
       console.warn('[AudioRecorder] AudioContext meter failed:', e);
@@ -121,9 +139,9 @@ export class AudioRecorder {
     if (!this.isRecording) return null;
     this.isRecording = false;
 
-    if (this.animFrameId) {
-      cancelAnimationFrame(this.animFrameId);
-      this.animFrameId = null;
+    if (this.meterIntervalId) {
+      clearInterval(this.meterIntervalId);
+      this.meterIntervalId = null;
     }
     if (this.silenceTimer) {
       clearTimeout(this.silenceTimer);
@@ -152,8 +170,14 @@ export class AudioRecorder {
 
   cancel() {
     this.isRecording = false;
-    if (this.animFrameId) cancelAnimationFrame(this.animFrameId);
-    if (this.silenceTimer) clearTimeout(this.silenceTimer);
+    if (this.meterIntervalId) {
+      clearInterval(this.meterIntervalId);
+      this.meterIntervalId = null;
+    }
+    if (this.silenceTimer) {
+      clearTimeout(this.silenceTimer);
+      this.silenceTimer = null;
+    }
     try {
       if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
         this.mediaRecorder.stop();

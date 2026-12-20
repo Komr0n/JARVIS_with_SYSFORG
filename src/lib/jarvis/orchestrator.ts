@@ -5,12 +5,13 @@
 import { JARVIS_TOOLS, toOpenAIToolSchema } from './tools-schema';
 import { skillRegistry } from './skill-registry';
 import { CloudProviderProfile } from '../../store/settingsStore';
+import { resolveFreeModel, invalidateFreeModel } from './free-models';
 
 const isTauri = typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
 
 export interface AIProviderConfig {
   provider: 'local' | 'cloud';
-  local: { ollamaUrl: string; model: string };
+  local: { ollamaUrl: string; model: string; thinking?: boolean };
   cloud: { apiKey: string; model: string; baseUrl?: string };
   cloudProviders?: CloudProviderProfile[];
   activeCloudProviderId?: string;
@@ -60,13 +61,14 @@ export class JarvisOrchestrator {
   private async postLlm(
     url: string,
     headers: Record<string, string>,
-    body: Record<string, unknown>
+    body: Record<string, unknown>,
+    timeoutMs = 12_000,
   ): Promise<any> {
     if (isTauri) {
       try {
         const { invoke } = await import('@tauri-apps/api/core');
         const data = await invoke('jarvis_llm_request', {
-          req: { url, headers, body },
+          req: { url, headers, body, timeout_ms: timeoutMs },
         });
         return data;
       } catch (err) {
@@ -77,7 +79,9 @@ export class JarvisOrchestrator {
         method: 'POST',
         headers,
         body: JSON.stringify(body),
-        signal: this.abortController?.signal,
+        signal: this.abortController
+          ? AbortSignal.any([this.abortController.signal, AbortSignal.timeout(timeoutMs)])
+          : AbortSignal.timeout(timeoutMs),
       });
 
       if (!response.ok) {
@@ -112,40 +116,6 @@ export class JarvisOrchestrator {
     this.abortController = new AbortController();
 
     try {
-      if (isTauri) {
-        try {
-          const { invoke } = await import('@tauri-apps/api/core');
-          const brainResp = await invoke<{
-            content: string;
-            provider_used: string;
-            model_used: string;
-            is_local: boolean;
-            sanitized_for_cloud: boolean;
-            duration_ms: number;
-            fallback_occurred: boolean;
-            fallback_reason?: string;
-          }>('brain_chat', {
-            req: {
-              prompt: userText,
-              system_prompt: systemPrompt,
-              history: conversationHistory.map((m) => ({ role: m.role, content: m.content })),
-              force_profile: this.config.provider === 'local' ? 'local' : (this.config.provider === 'cloud' ? 'cloud' : undefined),
-            },
-          });
-
-          if (brainResp && brainResp.content) {
-            const textActions = this.extractActionsFromText(brainResp.content);
-            return {
-              response: brainResp.content,
-              actions: textActions,
-              providerUsed: `${brainResp.provider_used} (${brainResp.model_used})${brainResp.fallback_occurred ? ' [fallback]' : ''}`,
-            };
-          }
-        } catch (nativeErr) {
-          console.warn('[Jarvis] Native Brain router fallback to direct pipeline:', nativeErr);
-        }
-      }
-
       const hasCloudKeys = this.getOrderedProviderChain().length > 0;
 
       if (this.config.provider === 'local') {
@@ -183,9 +153,8 @@ export class JarvisOrchestrator {
     tools: ReturnType<typeof toOpenAIToolSchema>[],
     history: ConversationMessage[]
   ): Promise<OrchestratorResult> {
-    let baseUrl = this.config.local.ollamaUrl.trim();
-    if (baseUrl.endsWith('/')) baseUrl = baseUrl.slice(0, -1);
-    const url = baseUrl.endsWith('/v1') ? `${baseUrl}/chat/completions` : `${baseUrl}/v1/chat/completions`;
+    const baseUrl = this.ollamaRoot();
+    const url = `${baseUrl}/api/chat`;
 
     const modelName = this.config.local.model?.trim() || 'llama3';
     const hasTools = tools && tools.length > 0;
@@ -200,25 +169,24 @@ export class JarvisOrchestrator {
       model: modelName,
       messages,
       stream: false,
-      temperature: 0.3,
-      max_tokens: 512,
+      think: this.config.local.thinking ?? false,
+      options: { temperature: 0.3, num_predict: 256 },
     };
 
     if (hasTools) {
       body.tools = tools;
-      body.tool_choice = 'auto';
     }
 
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
 
     try {
-      const data = await this.postLlm(url, headers, body);
-      const parsed = this.parseOpenAIResponse(data);
+      const data = await this.postLlm(url, headers, body, 180_000);
+      const parsed = this.parseOllamaResponse(data);
       return { ...parsed, providerUsed: `Ollama (${modelName})` };
     } catch (err) {
       const errMsg = (err as Error).message || String(err);
       // Если модель Ollama не поддерживает OpenAI tools (например llama3:latest), делаем автоматический fallback в text-режим без tools
-      if (hasTools && (errMsg.includes('does not support tools') || errMsg.includes('tools') || errMsg.includes('400'))) {
+      if (hasTools && /does not support tools|doesn't support tools|tools are not supported/i.test(errMsg)) {
         console.warn(`[Jarvis Ollama] Модель "${modelName}" не поддерживает нативные tools. Повторный запрос в текстовом режиме...`);
 
         const toolDescriptions = tools
@@ -236,12 +204,12 @@ export class JarvisOrchestrator {
           model: modelName,
           messages: fallbackMessages,
           stream: false,
-          temperature: 0.3,
-          max_tokens: 512,
+          think: this.config.local.thinking ?? false,
+          options: { temperature: 0.3, num_predict: 256 },
         };
 
-        const fallbackData = await this.postLlm(url, headers, fallbackBody);
-        const parsed = this.parseOpenAIResponse(fallbackData);
+        const fallbackData = await this.postLlm(url, headers, fallbackBody, 180_000);
+        const parsed = this.parseOllamaResponse(fallbackData);
 
         // Извлекаем action из текста, если модель сгенерировала JSON блок
         const textActions = this.extractActionsFromText(parsed.response);
@@ -253,6 +221,25 @@ export class JarvisOrchestrator {
       }
       throw err;
     }
+  }
+
+  private ollamaRoot(): string {
+    return this.config.local.ollamaUrl.trim().replace(/\/+$/, '').replace(/\/(?:v1|api)$/, '');
+  }
+
+  private parseOllamaResponse(data: {
+    message?: { content?: string; tool_calls?: Array<{ function: { name: string; arguments: Record<string, unknown> | string } }> };
+  }): OrchestratorResult {
+    if (!data.message) throw new Error('Пустой ответ Ollama');
+    const actions: OrchestratorResult['actions'] = [];
+    for (const call of data.message.tool_calls || []) {
+      const args = typeof call.function.arguments === 'string'
+        ? JSON.parse(call.function.arguments) : call.function.arguments;
+      actions.push({ toolName: call.function.name, args: args || {} });
+    }
+    const response = data.message.content || '';
+    if (!response.trim() && !actions.length) throw new Error('Ollama не вернула текст или вызов инструмента');
+    return { response, actions };
   }
 
   private async callCloudWithFallback(
@@ -292,7 +279,9 @@ export class JarvisOrchestrator {
 
   private getOrderedProviderChain(): CloudProviderProfile[] {
     const all = this.config.cloudProviders || [];
-    const enabledWithKeys = all.filter((p) => p.enabled && p.apiKey && p.apiKey.trim().length > 0);
+    const enabledWithKeys = all.filter((p) =>
+      p.enabled && p.apiKey?.trim() && ['gemini', 'groq', 'mistral', 'openrouter'].includes(p.id)
+    );
 
     if (enabledWithKeys.length === 0) {
       if (this.config.cloud?.apiKey?.trim()) {
@@ -324,7 +313,16 @@ export class JarvisOrchestrator {
 
     const apiKey = profile.apiKey.trim();
     const isGemini = baseUrl.includes('generativelanguage.googleapis.com') || apiKey.startsWith('AIzaSy') || apiKey.startsWith('AQ.');
-    let model = profile.model.trim() || (isGemini ? 'gemini-3.6-flash' : 'gpt-4o-mini');
+    const defaultModelByProvider: Record<string, string> = {
+      gemini: 'gemini-2.5-flash',
+      groq: 'llama-3.3-70b-versatile',
+      mistral: 'mistral-small-latest',
+      openrouter: 'meta-llama/llama-3.3-70b-instruct',
+      openai: 'gpt-4o-mini',
+    };
+    let model = ['gemini', 'groq', 'mistral', 'openrouter'].includes(profile.id)
+      ? await resolveFreeModel(profile.id, apiKey, baseUrl, (url, headers) => this.getModelList(url, headers))
+      : profile.model?.trim() || defaultModelByProvider[profile.id] || 'gpt-4o-mini';
     const url = `${baseUrl}/chat/completions`;
 
     const messages = [
@@ -339,33 +337,68 @@ export class JarvisOrchestrator {
       tools,
       tool_choice: 'auto',
       temperature: 0.3,
-      max_tokens: 512,
+      max_tokens: 256,
     };
+    if (isGemini && /^gemini-(2\.5|3\.)/.test(model)) {
+      body.reasoning_effort = 'low';
+    }
+    if (profile.id === 'openrouter') {
+      body.reasoning = { effort: 'none' };
+    }
 
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${apiKey}`,
     };
-    if (isGemini) headers['x-goog-api-key'] = apiKey;
     if (baseUrl.includes('openrouter.ai')) {
       headers['HTTP-Referer'] = 'https://sysforge.local';
       headers['X-Title'] = 'SysForge Jarvis';
     }
 
     try {
-      const data = await this.postLlm(url, headers, body);
+      const data = await this.postLlm(url, headers, body, 45_000);
       return this.parseOpenAIResponse(data);
     } catch (err) {
       const msg = (err as Error).message || String(err);
-      // Если Gemini сообщает о недоступности устаревшей модели (1.5-flash или 2.5-flash)
-      if (isGemini && (msg.includes('is no longer available') || msg.includes('404') || msg.includes('not found')) && model !== 'gemini-3.6-flash') {
-        console.warn(`[Jarvis Gemini] Модель ${model} недоступна. Автоматический перезапрос с gemini-3.6-flash...`);
-        body.model = 'gemini-3.6-flash';
-        const retryData = await this.postLlm(url, headers, body);
-        return this.parseOpenAIResponse(retryData);
+      if (/HTTP 400/.test(msg) && /tool|function.call|function.declaration/i.test(msg)) {
+        const descriptions = tools.map((t) => `- ${t.function.name}: ${t.function.description}`).join('\n');
+        const fallbackBody = {
+          ...body,
+          messages: [
+            { role: 'system', content: `${systemPrompt}\n\nИнструменты:\n${descriptions}\nДля вызова выведи JSON {"action":"имя","args":{...}}.` },
+            ...history, { role: 'user', content: userText },
+          ],
+        };
+        delete (fallbackBody as Record<string, unknown>).tools;
+        delete (fallbackBody as Record<string, unknown>).tool_choice;
+        const parsed = this.parseOpenAIResponse(await this.postLlm(url, headers, fallbackBody, 45_000));
+        parsed.actions = this.extractActionsFromText(parsed.response);
+        return parsed;
+      }
+      if (/HTTP (404|400)/.test(msg)) {
+        invalidateFreeModel(profile.id);
+        if (['gemini', 'groq'].includes(profile.id)) {
+          const replacement = await resolveFreeModel(
+            profile.id, apiKey, baseUrl, (url, h) => this.getModelList(url, h), [model],
+          );
+          model = replacement;
+          body.model = model;
+          if (isGemini && /^gemini-(2\.5|3\.)/.test(model)) body.reasoning_effort = 'low';
+          return this.parseOpenAIResponse(await this.postLlm(url, headers, body, 45_000));
+        }
       }
       throw err;
     }
+  }
+
+  private async getModelList(url: string, headers: Record<string, string>): Promise<any> {
+    if (isTauri) {
+      const { invoke } = await import('@tauri-apps/api/core');
+      return invoke('jarvis_llm_request', { req: { url, method: 'GET', headers, body: {}, timeout_ms: 8000 } });
+    }
+    const response = await fetch(url, { headers, signal: AbortSignal.timeout(8000) });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return response.json();
   }
 
   private parseOpenAIResponse(data: { choices: Array<{ message: { content?: string; tool_calls?: Array<{ function: { name: string; arguments: string } }> } }> }): OrchestratorResult {
@@ -386,6 +419,9 @@ export class JarvisOrchestrator {
       }
     }
 
+    if (!response.trim() && !actions.length) {
+      throw new Error('Модель не вернула текст или вызов инструмента');
+    }
     return { response, actions };
   }
 
@@ -429,16 +465,14 @@ export class JarvisOrchestrator {
   async checkAvailability(providerProfile?: CloudProviderProfile): Promise<{ available: boolean; error?: string }> {
     try {
       if (this.config.provider === 'local' && !providerProfile) {
-        let baseUrl = this.config.local.ollamaUrl.trim();
-        if (baseUrl.endsWith('/')) baseUrl = baseUrl.slice(0, -1);
-        const rootUrl = baseUrl.replace(/\/v1$/, '');
+        const rootUrl = this.ollamaRoot();
         const url = `${rootUrl}/api/tags`;
 
         let data: any;
         if (isTauri) {
           const { invoke } = await import('@tauri-apps/api/core');
           data = await invoke('jarvis_llm_request', {
-            req: { url, method: 'GET', headers: {}, body: {} },
+            req: { url, method: 'GET', headers: {}, body: {}, timeout_ms: 5000 },
           });
         } else {
           const response = await fetch(url, { signal: AbortSignal.timeout(4000) });
@@ -447,16 +481,24 @@ export class JarvisOrchestrator {
 
         const models: string[] = (data?.models || []).map((m: any) => m.name || m.model);
         if (models.length === 0) {
-          return { available: true, error: 'Ollama запущен, но моделей нет (выполните: ollama pull llama3)' };
+          return { available: false, error: 'Ollama запущен, но моделей нет (выполните: ollama pull llama3)' };
         }
 
         const currentModel = this.config.local.model?.trim() || 'llama3:latest';
         const hasCurrent = models.some((m) => m === currentModel || m.startsWith(`${currentModel}:`));
         if (!hasCurrent) {
-          this.config.local.model = models[0];
-          return { available: true, error: `Подключено к Ollama (модель: ${models[0]})` };
+          return { available: false, error: `Модель ${currentModel} не установлена. Доступны: ${models.join(', ')}` };
         }
-        return { available: true, error: `Подключено к Ollama (${currentModel})` };
+        const started = Date.now();
+        const reply = await this.postLlm(`${rootUrl}/api/chat`, { 'Content-Type': 'application/json' }, {
+          model: currentModel,
+          messages: [{ role: 'user', content: 'Ответь одним словом: привет' }],
+          stream: false,
+          think: this.config.local.thinking ?? false,
+          options: { num_predict: 64 },
+        }, 180_000);
+        this.parseOllamaResponse(reply);
+        return { available: true, error: `Ollama (${currentModel}), ${((Date.now() - started) / 1000).toFixed(1)} с` };
       }
 
       const p = providerProfile || this.getOrderedProviderChain()[0];
@@ -467,13 +509,14 @@ export class JarvisOrchestrator {
 
       const apiKey = p.apiKey.trim();
       const isGemini = baseUrl.includes('generativelanguage.googleapis.com') || apiKey.startsWith('AIzaSy') || apiKey.startsWith('AQ.');
-      let model = p.model?.trim() || (isGemini ? 'gemini-3.6-flash' : 'gpt-4o-mini');
+      let model = ['gemini', 'groq', 'mistral', 'openrouter'].includes(p.id)
+        ? await resolveFreeModel(p.id, apiKey, baseUrl, (url, headers) => this.getModelList(url, headers))
+        : p.model?.trim() || (isGemini ? 'gemini-3.6-flash' : 'gpt-4o-mini');
 
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
       };
-      if (isGemini) headers['x-goog-api-key'] = apiKey;
       if (baseUrl.includes('openrouter.ai')) {
         headers['HTTP-Referer'] = 'https://sysforge.local';
         headers['X-Title'] = 'SysForge Jarvis';
@@ -484,26 +527,22 @@ export class JarvisOrchestrator {
       const body: Record<string, unknown> = {
         model,
         messages: [{ role: 'user', content: 'hi' }],
-        max_tokens: 1,
+        max_tokens: 256,
       };
+      if (isGemini && /^gemini-(2\.5|3\.)/.test(model)) {
+        body.reasoning_effort = 'low';
+      }
+      if (p.id === 'openrouter') body.reasoning = { effort: 'none' };
 
       if (isTauri) {
         const { invoke } = await import('@tauri-apps/api/core');
         try {
-          await invoke('jarvis_llm_request', {
-            req: { url, method: 'POST', headers, body },
+          const data = await invoke('jarvis_llm_request', {
+            req: { url, method: 'POST', headers, body, timeout_ms: 45000 },
           });
+          this.parseOpenAIResponse(data as Parameters<typeof this.parseOpenAIResponse>[0]);
           return { available: true };
         } catch (err) {
-          const msg = (err as Error).message || String(err);
-          if (isGemini && (msg.includes('is no longer available') || msg.includes('404') || msg.includes('not found')) && model !== 'gemini-3.6-flash') {
-            body.model = 'gemini-3.6-flash';
-            p.model = 'gemini-3.6-flash';
-            await invoke('jarvis_llm_request', {
-              req: { url, method: 'POST', headers, body },
-            });
-            return { available: true, error: '✓ Успешно (переключено на gemini-3.6-flash)' };
-          }
           throw err;
         }
       }
@@ -512,10 +551,13 @@ export class JarvisOrchestrator {
         method: 'POST',
         headers,
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(45000),
       });
 
-      if (response.ok) return { available: true };
+      if (response.ok) {
+        this.parseOpenAIResponse(await response.json());
+        return { available: true };
+      }
       const errText = await response.text().catch(() => response.statusText);
       return { available: false, error: `HTTP ${response.status}: ${errText.slice(0, 150)}` };
     } catch (e) {

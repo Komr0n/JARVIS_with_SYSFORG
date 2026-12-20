@@ -14,21 +14,8 @@ import { ProviderFallbackModal } from './ProviderFallbackModal';
 import { JarvisSettings } from './JarvisSettings';
 import { SkillCreator } from './SkillCreator';
 import { LogEntry } from './JarvisLog';
-import { registerUICallbacks } from '../../lib/jarvis/tool-executor';
-import { useWindowStore } from '../../store/windowStore';
-import { Skill, SandboxLevel } from '../../lib/jarvis/sandbox';
-
-// App icons mapping
-const APP_ICONS: Record<string, string> = {
-  ping: '📡', traceroute: '🛤️', 'port-scanner': '🔌', bandwidth: '📊',
-  dns: '🌐', ssh: '💻', wol: '⚡', hash: '#️⃣', ssl: '🔒',
-  password: '🔑', 'ip-intel': '🕵️', subnet: '🖧', jwt: '🎫', cve: '🐛',
-  processes: '⚙️', 'system-overview': '💾', logs: '📋', 'file-hash': '🔍',
-  'api-tester': '🧪', formatter: '{ }', encoder: '🔢', regex: '🔤',
-  snippets: '📝', diff: '↔️',
-};
-
-const APP_IDS = Object.keys(APP_ICONS);
+import { Skill, SandboxLevel, computeRequiredSandbox } from '../../lib/jarvis/sandbox';
+import { skillRegistry } from '../../lib/jarvis/skill-registry';
 
 interface PendingConfirmation {
   toolName: string;
@@ -44,6 +31,9 @@ interface ChatMessage {
   matchedVia?: 'direct' | 'embedding' | 'llm' | 'skill' | 'keyword';
   providerUsed?: string;
   canSaveAsSkill?: boolean;
+  learnedNewPhrase?: boolean;
+  userPrompt?: string;
+  executedActions?: Array<{ toolName: string; args: Record<string, unknown> }>;
 }
 
 interface JarvisChatProps {
@@ -55,16 +45,9 @@ interface JarvisChatProps {
 }
 
 export function JarvisChat({ isOpen, onOpen, onClose, onStateChange, onNewLog }: JarvisChatProps) {
-  const { jarvis, setJarvisConfig, setTheme, setBackground } = useSettingsStore((s) => ({
+  const { jarvis, setJarvisConfig } = useSettingsStore((s) => ({
     jarvis: s.jarvis,
     setJarvisConfig: s.setJarvisConfig,
-    setTheme: s.setTheme,
-    setBackground: s.setBackground,
-  }));
-
-  const { openWindow, closeWindow } = useWindowStore((s) => ({
-    openWindow: s.openWindow,
-    closeWindow: s.closeWindow,
   }));
 
   const [messages, setMessages] = useState<ChatMessage[]>([
@@ -98,25 +81,10 @@ export function JarvisChat({ isOpen, onOpen, onClose, onStateChange, onNewLog }:
   const inputRef = useRef<HTMLInputElement>(null);
   const processingRef = useRef(false);
 
-  // Регистрация UI callbacks для выполнения действий
+  // Синхронизация индекса намерений (builtin + learned + user skills) при запуске
   useEffect(() => {
-    registerUICallbacks({
-      openApp: (appId: string) => {
-        if (APP_IDS.includes(appId)) {
-          openWindow(appId, appId.toUpperCase(), APP_ICONS[appId] || '💻', appId);
-        }
-      },
-      closeApp: (appId: string) => {
-        closeWindow(appId);
-      },
-      setTheme: (theme: string) => {
-        setTheme(theme as any);
-      },
-      setBackground: (bg: string) => {
-        setBackground(bg as any);
-      },
-    });
-  }, [openWindow, closeWindow, setTheme, setBackground]);
+    void skillRegistry.syncIntentIndex();
+  }, []);
 
   // Уведомление родителя о смене состояния
   useEffect(() => {
@@ -171,16 +139,25 @@ export function JarvisChat({ isOpen, onOpen, onClose, onStateChange, onNewLog }:
     const msg = messages.find((m) => m.id === msgId);
     if (!msg) return;
 
+    const prompt = (msg.userPrompt || '').trim();
+    const isCyrillic = /[а-яё]/i.test(prompt);
+    const steps = (msg.executedActions || [])
+      .filter((a) => a.toolName !== 'propose_new_skill' && a.toolName !== 'load_skill')
+      .map((a) => ({ tool: a.toolName, args: a.args }));
+
     const draft: Skill = {
       id: 'custom-' + Date.now(),
-      displayName: 'Пользовательский навык',
+      displayName: prompt ? prompt.slice(0, 40) : 'Пользовательский навык',
       description: msg.text.slice(0, 80),
       category: 'automation',
       createdBy: 'user',
-      sandbox: SandboxLevel.Minimal,
-      phrases: { ru: [], en: [] },
+      sandbox: steps.length > 0 ? computeRequiredSandbox(steps) : SandboxLevel.Minimal,
+      phrases: {
+        ru: prompt && isCyrillic ? [prompt] : [],
+        en: prompt && !isCyrillic ? [prompt] : [],
+      },
       slots: {},
-      steps: [],
+      steps,
       executionCount: 0,
       createdAt: new Date().toISOString(),
     };
@@ -249,12 +226,15 @@ export function JarvisChat({ isOpen, onOpen, onClose, onStateChange, onNewLog }:
 
       setJarvisState('executing');
 
-      const canSave = result.matchedVia === 'llm' && result.toolResults.length > 0;
+      const canSave = result.matchedVia === 'llm' && (result.executedActions?.length ?? 0) > 0;
 
       const jarvisMsg = addMessage('jarvis', result.response, {
         matchedVia: result.matchedVia,
         providerUsed: result.providerUsed,
         canSaveAsSkill: canSave,
+        learnedNewPhrase: result.learnedNewPhrase,
+        userPrompt: result.userPrompt || text,
+        executedActions: result.executedActions,
       });
 
       onNewLog?.({
@@ -275,10 +255,9 @@ export function JarvisChat({ isOpen, onOpen, onClose, onStateChange, onNewLog }:
           }
           await vs.speak(result.response);
         }
-        // Start follow-up listening after TTS completes
-        if (wasVoiceTriggered && (result.matchedVia as string) !== 'llm-error' && jarvis.voice.followUpListening !== false) {
-          // Small delay for audio cleanup before starting mic again
-          await new Promise((r) => setTimeout(r, 250));
+        // Start follow-up listening after TTS completes (longer cooldown avoids speaker echo loop)
+        if (wasVoiceTriggered && result.toolResults.every((r) => r.success) && (result.matchedVia as string) !== 'llm-error' && jarvis.voice.followUpListening !== false) {
+          await new Promise((r) => setTimeout(r, 650));
           vs.startFollowUpListening(jarvis.voice.followUpWindowMs || 4000);
         } else {
           setJarvisState('idle');
@@ -317,7 +296,9 @@ export function JarvisChat({ isOpen, onOpen, onClose, onStateChange, onNewLog }:
       sttEnabled: jarvis.voice.sttEnabled,
       followUpListening: jarvis.voice.followUpListening,
       followUpWindowMs: jarvis.voice.followUpWindowMs,
+      sttMode: jarvis.voice.sttMode || 'auto',
       cloudProviders: jarvis.cloudProviders,
+      localSttModel: jarvis.voice.localSttModel,
     });
 
     const removeStateListener = vs.onStateChange((state) => {
@@ -375,8 +356,8 @@ export function JarvisChat({ isOpen, onOpen, onClose, onStateChange, onNewLog }:
   const handleMicClick = async () => {
     const vs = getVoiceService();
     if (jarvisState === 'listening') {
-      vs.stopListening();
-      setJarvisState('idle');
+      // Do NOT force state to 'idle' here — stopListening() transitions to 'thinking' during STT
+      await vs.stopListening();
     } else {
       try {
         await vs.startListening();
@@ -556,6 +537,11 @@ export function JarvisChat({ isOpen, onOpen, onClose, onStateChange, onNewLog }:
                 {msg.matchedVia === 'llm' && (
                   <span style={{ color: '#c084fc', background: 'rgba(192,132,252,0.1)', padding: '0 4px', borderRadius: 2 }}>
                     ☁️ {msg.providerUsed || 'AI Cloud'}
+                  </span>
+                )}
+                {msg.learnedNewPhrase && (
+                  <span style={{ color: '#34d399', background: 'rgba(16,185,129,0.12)', padding: '0 4px', borderRadius: 2 }}>
+                    ✨ Запомнил фразу
                   </span>
                 )}
                 {msg.canSaveAsSkill && (

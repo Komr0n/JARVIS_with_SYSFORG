@@ -20,7 +20,8 @@ import { useWindowStore } from './store/windowStore';
 import { useSettingsStore } from './store/settingsStore';
 import { getVoiceService, JarvisState } from './lib/jarvis/voice-service';
 import { getOrchestrator } from './lib/jarvis/orchestrator';
-import { executeTool } from './lib/jarvis/tool-executor';
+import { routeCommand } from './lib/jarvis/hybrid-router';
+import { skillRegistry } from './lib/jarvis/skill-registry';
 import { registerUICallbacks } from './lib/jarvis/tool-executor';
 import { getThresholdWatcher } from './lib/jarvis/threshold-watcher';
 import { useTeacherStore } from './store/teacherStore';
@@ -62,10 +63,66 @@ export default function App() {
   const activeTeacherView = useTeacherStore((s) => s.activeView);
 
   useEffect(() => {
+    if (!('__TAURI_INTERNALS__' in window)) return;
+    let cancelled = false;
+    const store = useSettingsStore;
+    const initialize = async () => {
+      if (!store.persist.hasHydrated()) {
+        await new Promise<void>((resolve) => {
+          const unsubscribe = store.persist.onFinishHydration(() => {
+            unsubscribe();
+            resolve();
+          });
+          if (store.persist.hasHydrated()) { unsubscribe(); resolve(); }
+        });
+      }
+      const { invoke } = await import('@tauri-apps/api/core');
+      const keys = await invoke<Record<string, string>>('jarvis_dev_provider_keys');
+      if (cancelled) return;
+      if (!Object.keys(keys).length) return;
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(keys)));
+      const fingerprint = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+      if (localStorage.getItem('jarvis-dev-provider-import') === fingerprint) return;
+      for (const [id, apiKey] of Object.entries(keys)) {
+        const profile = store.getState().jarvis.cloudProviders.find((p) => p.id === id);
+        if (profile && apiKey) store.getState().updateCloudProvider(id, { apiKey, enabled: true });
+      }
+      localStorage.setItem('jarvis-dev-provider-import', fingerprint);
+      if (Object.keys(keys).length) {
+        const config = store.getState().jarvis;
+        if (config.provider === 'local' && config.cloudProviders.some((p) => p.id === 'gemini' && p.apiKey)) {
+          store.getState().setJarvisConfig({ ...config, provider: 'cloud', activeCloudProviderId: 'gemini' });
+        }
+      }
+    };
+    void initialize().catch(() => console.warn('[Jarvis] Local provider initialization failed'));
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
     if (jarvisConfig?.thresholds) {
       getThresholdWatcher(jarvisConfig.thresholds);
     }
   }, [jarvisConfig?.thresholds]);
+
+  useEffect(() => {
+    const voice = jarvisConfig.voice;
+    getVoiceService({
+      language: voice.language,
+      wakeWord: voice.wakeWord,
+      continuousWakeWord: voice.continuousWakeWord,
+      ttsEnabled: voice.ttsEnabled,
+      ttsVoice: voice.ttsVoice,
+      ttsRate: voice.ttsRate,
+      ttsPitch: voice.ttsPitch,
+      sttEnabled: voice.sttEnabled,
+      followUpListening: voice.followUpListening,
+      followUpWindowMs: voice.followUpWindowMs,
+      sttMode: voice.sttMode || 'auto',
+      cloudProviders: jarvisConfig.cloudProviders,
+      localSttModel: voice.localSttModel,
+    });
+  }, [jarvisConfig.voice, jarvisConfig.cloudProviders]);
 
   useEffect(() => {
     registerUICallbacks({
@@ -87,45 +144,71 @@ export default function App() {
     });
   }, [openWindow, closeWindow, setTheme, setBackground]);
 
+  useEffect(() => {
+    void skillRegistry.syncIntentIndex();
+  }, []);
+
   const handleToggleJarvisMic = useCallback(() => {
     const vs = getVoiceService();
     if (jarvisState === 'listening') {
-      vs.stopListening();
-      setJarvisState('idle');
+      // Do NOT force state to 'idle' here — stopListening() transitions to 'thinking' during STT
+      void vs.stopListening();
     } else {
       setJarvisChatOpen(true);
-      vs.startListening();
+      void vs.startListening();
     }
   }, [jarvisState]);
 
   const handleSendCommand = useCallback(
     async (text: string) => {
+      if (!text.trim()) return;
       setLastTranscript(text);
       setJarvisState('thinking');
-      const orch = getOrchestrator({
+      getOrchestrator({
         provider: jarvisConfig.provider,
         local: jarvisConfig.local,
         cloud: jarvisConfig.cloud,
         cloudProviders: jarvisConfig.cloudProviders,
         activeCloudProviderId: jarvisConfig.activeCloudProviderId,
+        autoFallbackOnRateLimit: jarvisConfig.autoFallbackOnRateLimit,
       });
 
       try {
-        const res = await orch.processCommand(text);
-        setLastResponse(res.response);
-        setJarvisState('speaking');
-        if (res.actions && res.actions.length > 0) {
-          for (const act of res.actions) {
-            await executeTool({
-              toolName: act.toolName,
-              args: act.args,
-              matchedVia: 'llm',
-            });
-          }
+        const result = await routeCommand(text, {
+          confidenceThreshold: jarvisConfig.confidenceThreshold,
+        });
+        setLastResponse(result.response);
+        setHudLogs((prev) => [
+          ...prev.slice(-49),
+          {
+            id: `${Date.now()}-u`,
+            timestamp: new Date(),
+            type: 'user',
+            text,
+          },
+          {
+            id: `${Date.now()}-j`,
+            timestamp: new Date(),
+            type: 'jarvis',
+            text: result.response.slice(0, 120),
+            matchedVia: result.matchedVia,
+          },
+        ]);
+        if (result.pendingConfirmation) {
+          setJarvisChatOpen(true);
+          setJarvisState('idle');
+          return;
+        }
+        if (jarvisConfig.voice.ttsEnabled && result.response) {
+          setJarvisState('speaking');
+          await getVoiceService().speak(result.response);
+        } else {
+          setJarvisState('idle');
         }
       } catch (err) {
         setLastResponse(`Ошибка: ${(err as Error).message}`);
         setJarvisState('error');
+        setTimeout(() => setJarvisState('idle'), 2500);
       }
     },
     [jarvisConfig]

@@ -3,7 +3,18 @@
 // Discards typical hallucinations generated on background noise, breathing, or silence.
 
 use once_cell::sync::Lazy;
+use regex::Regex;
 use std::collections::HashSet;
+
+// Strips Whisper non-speech event tags including TRUNCATED/UNCLOSED brackets at end of string
+// such as "[му", "[муз", "[music", "(музыка)", "<|nospeech|>"
+static RE_BRACKET_TAG: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)\[[^\]]*\]|\([^\)]*\)|<\|[^|]*\|>|\[[^\]]*$|^\s*\([^\)]*$").unwrap()
+});
+
+static RE_TRUNCATED_EVENT: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)^[\[(]\s*(му|апло|смех|тиш|вздох|шум|music|applause|laughter|silence|noise|blank)").unwrap()
+});
 
 static HALLUCINATION_PHRASES: Lazy<HashSet<&'static str>> = Lazy::new(|| {
     let mut s = HashSet::new();
@@ -71,14 +82,33 @@ pub fn is_hallucination(raw_text: &str) -> bool {
     if text.is_empty() {
         return true;
     }
-
-    // Filter out purely punctuation / single special character strings
-    let alphabetic_count = text.chars().filter(|c| c.is_alphanumeric()).count();
-    if alphabetic_count < 2 {
+    // The configured assistant supports Russian and English. Reject CJK output
+    // before it can be treated as a command.
+    if text.chars().any(|c| matches!(c as u32,
+        0x3400..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x323af |
+        0x3040..=0x30ff | 0xac00..=0xd7af
+    )) {
         return true;
     }
 
-    let lower = text.to_lowercase();
+    // Immediate rejection of truncated/event bracket tokens like "[му", "[music]", "<|nospeech|>"
+    if RE_TRUNCATED_EVENT.is_match(text) {
+        return true;
+    }
+
+    let stripped = RE_BRACKET_TAG.replace_all(text, " ");
+    let stripped_trimmed = stripped.trim();
+    if stripped_trimmed.is_empty() {
+        return true;
+    }
+
+    // Filter out purely punctuation / single or two-character noise strings
+    let alphabetic_count = stripped_trimmed.chars().filter(|c| c.is_alphanumeric()).count();
+    if alphabetic_count < 3 {
+        return true;
+    }
+
+    let lower = stripped_trimmed.to_lowercase();
     let cleaned = lower.trim_matches(|c: char| !c.is_alphanumeric() && c != ' ');
 
     if HALLUCINATION_PHRASES.contains(lower.as_str()) || HALLUCINATION_PHRASES.contains(cleaned) {
@@ -100,14 +130,14 @@ pub fn is_hallucination(raw_text: &str) -> bool {
 /// Filter and clean transcript text. Returns None if text is hallucination or empty.
 pub fn clean_transcript(raw_text: &str) -> Option<String> {
     if is_hallucination(raw_text) {
+        return None;
+    }
+    let stripped = RE_BRACKET_TAG.replace_all(raw_text, " ");
+    let normalized = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() || is_hallucination(&normalized) {
         None
     } else {
-        let trimmed = raw_text.trim();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_string())
-        }
+        Some(normalized)
     }
 }
 
@@ -126,7 +156,14 @@ mod tests {
         assert!(is_hallucination("Спасибо за просмотр."));
         assert!(is_hallucination("редактор субтитров"));
         assert!(is_hallucination("[музыка]"));
+        assert!(is_hallucination("[му"));
+        assert!(is_hallucination("[муз"));
+        assert!(is_hallucination("(музыка)"));
+        assert!(is_hallucination("[music"));
+        assert!(is_hallucination("<|nospeech|>"));
         assert!(is_hallucination("да да да да да"));
+        assert_eq!(clean_transcript("открой блокнот [му"), Some("открой блокнот".to_string()));
+        assert_eq!(clean_transcript("[му"), None);
 
         // Valid commands must NOT be hallucinations
         assert!(!is_hallucination("открой калькулятор"));

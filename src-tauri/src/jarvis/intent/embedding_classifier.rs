@@ -96,15 +96,53 @@ pub fn infer_skill_polarity(skill_id: &str) -> ActionPolarity {
     }
 }
 
+/// Locate existing FastEmbed cache or pick a stable user cache directory.
+fn resolve_fastembed_cache_dir() -> Option<std::path::PathBuf> {
+    if let Ok(cwd) = std::env::current_dir() {
+        let local = cwd.join(".fastembed_cache");
+        if local.is_dir() {
+            return Some(local);
+        }
+        if let Some(parent) = cwd.parent() {
+            let parent_local = parent.join(".fastembed_cache");
+            if parent_local.is_dir() {
+                return Some(parent_local);
+            }
+            let src_tauri_local = parent.join("src-tauri").join(".fastembed_cache");
+            if src_tauri_local.is_dir() {
+                return Some(src_tauri_local);
+            }
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let exe_cache = dir.join(".fastembed_cache");
+            if exe_cache.is_dir() {
+                return Some(exe_cache);
+            }
+        }
+    }
+    dirs::cache_dir().map(|d| d.join("sysforge").join("fastembed_cache"))
+}
+
 /// Initialize FastEmbed ONNX model with MultilingualE5Small
 pub fn get_or_init_model() -> Option<&'static Mutex<TextEmbedding>> {
     MODEL.get_or_try_init(|| {
-        let opts = TextInitOptions::new(EmbeddingModel::MultilingualE5Small)
-            .with_show_download_progress(false);
+        let mut opts = TextInitOptions::new(EmbeddingModel::MultilingualE5Small)
+            .with_show_download_progress(true);
+        if let Some(cache_dir) = resolve_fastembed_cache_dir() {
+            let _ = std::fs::create_dir_all(&cache_dir);
+            opts = opts.with_cache_dir(cache_dir);
+        }
         TextEmbedding::try_new(opts)
             .map(Mutex::new)
             .map_err(|e| format!("FastEmbed init error: {}", e))
     }).ok()
+}
+
+/// Check if the neural embedding model is currently initialized.
+pub fn is_neural_model_loaded() -> bool {
+    MODEL.get().is_some()
 }
 
 /// Compute cosine similarity between two float vectors
@@ -130,11 +168,17 @@ pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     }
 }
 
-/// Generate semantic embedding vector using FastEmbed or fallback to n-gram hashing
-pub fn embed_text(text: &str) -> Vec<f32> {
+/// Generate semantic embedding vector using FastEmbed or fallback to n-gram hashing.
+/// `is_query` controls E5 prefixing ("query: " vs "passage: ") for MultilingualE5Small accuracy.
+pub fn embed_text_with_role(text: &str, is_query: bool) -> (Vec<f32>, bool) {
     if let Some(model_mutex) = get_or_init_model() {
         if let Ok(mut model) = model_mutex.lock() {
-            if let Ok(embeddings) = model.embed(vec![text], None) {
+            let formatted = if is_query {
+                format!("query: {}", text.trim())
+            } else {
+                format!("passage: {}", text.trim())
+            };
+            if let Ok(embeddings) = model.embed(vec![formatted], None) {
                 if let Some(mut first) = embeddings.into_iter().next() {
                     let norm: f32 = first.iter().map(|x| x * x).sum::<f32>().sqrt();
                     if norm > 0.0 {
@@ -142,12 +186,21 @@ pub fn embed_text(text: &str) -> Vec<f32> {
                             *x /= norm;
                         }
                     }
-                    return first;
+                    return (first, true);
                 }
             }
         }
     }
 
+    (embed_fallback_ngram(text), false)
+}
+
+/// Generate semantic embedding vector using FastEmbed or fallback to n-gram hashing
+pub fn embed_text(text: &str) -> Vec<f32> {
+    embed_text_with_role(text, false).0
+}
+
+fn embed_fallback_ngram(text: &str) -> Vec<f32> {
     // Fallback n-gram hash vector (256-dim)
     const DIM: usize = 256;
     let mut vec = vec![0.0f32; DIM];
@@ -195,20 +248,57 @@ pub fn match_intent(
     registry: &PhraseRegistry,
     threshold: f32,
 ) -> Option<IntentMatch> {
-    let lower_input = input.to_lowercase();
-    let conversational_terms = [
-        "привет", "здравствуй", "как дела", "расскажи", "анекдот", "шутк", "истори",
-        "кто ты", "спасибо", "хай", "салам", "hello", "hi", "how are you", "joke"
+    let cleaned_input = input
+        .trim()
+        .trim_end_matches(|c: char| matches!(c, '.' | '!' | '?' | ',' | ';' | ':' | '…'))
+        .trim();
+    if cleaned_input.is_empty() {
+        return None;
+    }
+
+    // Reject bracketed/truncated ASR noise tokens (e.g. "[му", "[music]", "<|nospeech|>")
+    if cleaned_input.starts_with('[') || cleaned_input.starts_with('(') || cleaned_input.contains("<|") {
+        return None;
+    }
+    let alnum_count = cleaned_input.chars().filter(|c| c.is_alphanumeric()).count();
+    if alnum_count < 3 {
+        return None;
+    }
+
+    let lower_input = cleaned_input.to_lowercase();
+    let conversational_exact = [
+        "привет", "здравствуй", "здравствуйте", "как дела", "расскажи",
+        "анекдот", "шутка", "шутку", "история", "историю",
+        "кто ты", "спасибо", "благодарю", "хай", "салам",
+        "hello", "hi", "hey", "how are you", "joke", "thanks", "thank you",
     ];
-    if conversational_terms.iter().any(|c| lower_input.contains(c)) {
+    let has_system_verb = detect_action_polarity(&lower_input) != ActionPolarity::Neutral;
+    if !has_system_verb
+        && conversational_exact.iter().any(|c| {
+            lower_input == *c
+                || lower_input.starts_with(&format!("{} ", c))
+                || lower_input.contains(&format!(" {} ", c))
+                || lower_input.ends_with(&format!(" {}", c))
+        })
+    {
         // Conversational input must be handled by LLM, not system skills
         return None;
     }
 
-    let input_embedding = embed_text(input);
-    let input_polarity = detect_action_polarity(input);
-    let is_neural = MODEL.get().is_some();
-    let mut best_skill: Option<(String, f32)> = None;
+    let (input_embedding, input_is_neural) = embed_text_with_role(cleaned_input, true);
+    let fallback_embedding = if input_is_neural {
+        Some(embed_fallback_ngram(cleaned_input))
+    } else {
+        None
+    };
+    let input_polarity = detect_action_polarity(cleaned_input);
+
+    // Track best score per skill for relative margin calibration (prevents E5 anisotropy false positives)
+    let mut skill_scores: HashMap<String, (f32, bool)> = HashMap::new();
+    let in_words: Vec<&str> = lower_input
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 4)
+        .collect();
 
     for (skill_id, phrase_embeddings) in registry.iter() {
         let skill_polarity = infer_skill_polarity(skill_id);
@@ -230,36 +320,69 @@ pub fn match_intent(
                 continue;
             }
 
-            // In fallback n-gram mode, require content token overlap to prevent false positive collisions
-            if !is_neural {
-                let in_words: Vec<&str> = lower_input
-                    .split(|c: char| !c.is_alphanumeric())
-                    .filter(|w| w.chars().count() >= 3)
-                    .collect();
-                let phrase_lower = pe.phrase.to_lowercase();
-                let phrase_words: Vec<&str> = phrase_lower
-                    .split(|c: char| !c.is_alphanumeric())
-                    .filter(|w| w.chars().count() >= 3)
-                    .collect();
-                let has_lexical_overlap = in_words.iter().any(|iw| {
-                    phrase_words.iter().any(|pw| iw.contains(pw) || pw.contains(iw))
-                });
-                if !has_lexical_overlap {
+            let phrase_lower = pe.phrase.to_lowercase();
+            let phrase_words: Vec<&str> = phrase_lower
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| w.chars().count() >= 4)
+                .collect();
+            let has_stem_overlap = in_words.iter().any(|iw| {
+                let iw_stem: String = iw.chars().take(4).collect();
+                phrase_words.iter().any(|pw| {
+                    let pw_stem: String = pw.chars().take(4).collect();
+                    iw_stem == pw_stem || iw.contains(pw) || pw.contains(iw)
+                })
+            });
+
+            // Pick matching vector space if neural model initialized after fallback indexing
+            let use_neural = input_is_neural && pe.is_neural && input_embedding.len() == pe.vector.len();
+            let sim = if use_neural {
+                cosine_similarity(&input_embedding, &pe.vector)
+            } else if !pe.is_neural {
+                // In fallback n-gram mode, require content token overlap to prevent false positive collisions
+                if !has_stem_overlap {
                     continue;
                 }
-            }
+                let q = fallback_embedding.as_deref().unwrap_or(&input_embedding);
+                cosine_similarity(q, &pe.vector)
+            } else {
+                continue;
+            };
 
-            let sim = cosine_similarity(&input_embedding, &pe.vector);
-            if best_skill.is_none() || sim > best_skill.as_ref().unwrap().1 {
-                best_skill = Some((skill_id.clone(), sim));
+            let entry = skill_scores.entry(skill_id.clone()).or_insert((0.0, false));
+            if sim > entry.0 {
+                *entry = (sim, has_stem_overlap);
             }
         }
     }
 
-    if let Some((skill_id, confidence)) = best_skill {
-        if confidence >= threshold {
+    // Rank skills to compute relative margin (top - runner_up)
+    let mut ranked: Vec<(String, f32, bool)> = skill_scores
+        .into_iter()
+        .map(|(id, (score, overlap))| (id, score, overlap))
+        .collect();
+    ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+
+    if let Some((skill_id, confidence, has_overlap)) = ranked.first().cloned() {
+        let runner_up = ranked.get(1).map(|r| r.1).unwrap_or(0.0);
+        let margin = confidence - runner_up;
+
+        // Calibrated acceptance for anisotropic multilingual-e5-small:
+        // - Must meet caller threshold
+        // - If neural and no stem overlap, demand BOTH high similarity (>= 0.88) AND clear margin (>= 0.03)
+        // - If neural with stem overlap, allow margin >= 0.015 (or single skill)
+        let accepted = if input_is_neural {
+            if has_overlap {
+                confidence >= threshold && (ranked.len() == 1 || margin >= 0.015 || confidence >= 0.94)
+            } else {
+                confidence >= threshold.max(0.88) && (ranked.len() == 1 || margin >= 0.03)
+            }
+        } else {
+            confidence >= threshold
+        };
+
+        if accepted {
             let slot_schemas = registry.get_slot_schema(&skill_id);
-            let extracted_slots = extract_slots(input, &slot_schemas);
+            let extracted_slots = extract_slots(cleaned_input, &slot_schemas);
             return Some(IntentMatch {
                 skill_id,
                 confidence,
@@ -305,6 +428,11 @@ mod tests {
             match_close.is_none(),
             "Antonym confusion detected: 'закрой калькулятор' falsely matched open skill!"
         );
+
+        // Truncated Whisper bracket hallucinations and unrelated jokes must NEVER match system skills
+        assert!(match_intent("[му", &reg, 0.7).is_none());
+        assert!(match_intent("[музыка]", &reg, 0.7).is_none());
+        assert!(match_intent("расскажи смешную историю", &reg, 0.7).is_none());
     }
 
     #[test]

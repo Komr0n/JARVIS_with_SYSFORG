@@ -19,7 +19,13 @@ export interface VoiceServiceConfig {
   sttEnabled: boolean;
   followUpListening?: boolean;
   followUpWindowMs?: number;
+  sttMode?: 'auto' | 'local' | 'cloud';
   cloudProviders?: CloudProviderProfile[];
+  localSttModel?: {
+    encoderPath: string;
+    decoderPath: string;
+    tokensPath: string;
+  };
 }
 
 type StateChangeListener = (state: JarvisState) => void;
@@ -69,12 +75,9 @@ const SPEECH_END_MS = 2000;
 const MAX_COMMAND_MS = 12000;
 const WAKE_WORD_RESTART_DELAY = 300;
 const MAX_WAKE_WORD_RESTARTS = 100; // Лимит рестартов за одну сессию wake word
+const isTauriRuntime = typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
 
 const PHANTOM_HALLUCINATIONS = [
-  'позвони артуру',
-  'позвони',
-  'прими звонок',
-  'включи кондиционер',
   'спасибо за просмотр',
   'редактор субтитров',
   'субтитры',
@@ -85,21 +88,6 @@ const PHANTOM_HALLUCINATIONS = [
   'thank you for watching',
   'subscribed',
   'please subscribe',
-  'сколько градусов',
-  'какая температура',
-  'какая погода',
-  'напиши сообщение',
-  'отправь сообщение',
-  'позвони маме',
-  'прими вызов',
-  'ответь на звонок',
-  'set an alarm',
-  'set a timer',
-  'play music',
-  'take a photo',
-  'record video',
-  'send a message',
-  'make a call',
   'привет сири',
   'ok google',
   'hey google',
@@ -107,12 +95,19 @@ const PHANTOM_HALLUCINATIONS = [
   'маруся',
 ];
 
-/** Detects phrases that Web Speech API hallucinates from silence/noise */
+const BRACKET_EVENT_REGEX = /\[[^\]]*\]|\([^)]*\)|<\|[^|]*\|>|\[[^\]]*$|^\s*\([^)]*$/gi;
+const TRUNCATED_EVENT_REGEX = /^[\[(]\s*(му|апло|смех|тиш|вздох|шум|music|applause|laughter|silence|noise|blank)/i;
+
+/** Detects phrases and bracketed sound tokens (including truncated "[му") that STT hallucinates from silence/noise */
 export function isAcousticHallucination(text: string): boolean {
-  const lower = text.toLowerCase().trim();
-  if (!lower || lower.length < 2) return true;
-  // Single-word nonsense: very short words from noise
-  if (lower.length <= 2) return true;
+  const raw = text.trim();
+  if (!raw) return true;
+  // Russian and English commands do not contain CJK ideographs.
+  if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(raw)) return true;
+  if (TRUNCATED_EVENT_REGEX.test(raw)) return true;
+  const cleaned = raw.replace(BRACKET_EVENT_REGEX, ' ').replace(/\s+/g, ' ').trim();
+  const lower = cleaned.toLowerCase();
+  if (!lower || lower.replace(/[^\p{L}\p{N}]/gu, '').length < 3) return true;
   return PHANTOM_HALLUCINATIONS.some((p) => lower.includes(p));
 }
 
@@ -136,6 +131,13 @@ export class VoiceService {
   private followUpListeners: ((isFollowUp: boolean) => void)[] = [];
   private interimAccumulator = '';
   private wakeWordRestartCount = 0;
+  private hasAudioSpeech = false;
+  private lastSpeechTime = 0;
+  private localSttModelSignature: string | null = null;
+  private localSttModelLoadPromise: Promise<void> | null = null;
+  private activeLocalModelName: string | null = null;
+  private autoDiscoveryAttempted = false;
+  private discoveredGiga: { encoderPath: string; decoderPath: string; tokensPath: string; modelName: string; modelType: string; modelPath: string } | null = null;
 
   private stateListeners: StateChangeListener[] = [];
   private transcriptListeners: TranscriptListener[] = [];
@@ -147,12 +149,14 @@ export class VoiceService {
 
   constructor(config: VoiceServiceConfig) {
     this.config = config;
+    void this.loadConfiguredLocalModel().catch(() => {});
   }
 
   get state(): JarvisState { return this._state; }
 
   updateConfig(config: Partial<VoiceServiceConfig>) {
     this.config = { ...this.config, ...config };
+    void this.loadConfiguredLocalModel().catch(() => {});
     getJarvisTTS({
       ttsVoice: this.config.ttsVoice,
       ttsRate: this.config.ttsRate,
@@ -160,6 +164,96 @@ export class VoiceService {
       ttsEnabled: this.config.ttsEnabled,
       language: this.config.language,
     });
+  }
+
+  private async resolveLocalModelPaths(): Promise<{
+    encoderPath: string;
+    decoderPath: string;
+    tokensPath: string;
+    modelName?: string;
+    modelType?: string;
+    modelPath?: string;
+  } | null> {
+    const configured = this.config.localSttModel;
+    if (!isTauriRuntime) return null;
+    if ((this.config.language || 'ru-RU').startsWith('ru') && this.discoveredGiga) return this.discoveredGiga;
+    if (this.autoDiscoveryAttempted) return configured?.encoderPath && configured.decoderPath && configured.tokensPath ? configured : null;
+    this.autoDiscoveryAttempted = true;
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const giga = (this.config.language || 'ru-RU').startsWith('ru') ? await invoke<{
+        tokens_path: string; model_name: string; model_path: string;
+      } | null>('voice_find_giga_model') : null;
+      if (giga) return this.discoveredGiga = {
+        encoderPath: '', decoderPath: '', tokensPath: giga.tokens_path,
+        modelName: giga.model_name, modelType: 'GigaAM', modelPath: giga.model_path,
+      };
+      if (configured?.encoderPath && configured.decoderPath && configured.tokensPath) return configured;
+      const found = await invoke<{
+        encoder_path: string;
+        decoder_path: string;
+        tokens_path: string;
+        model_name: string;
+      } | null>('voice_find_local_stt_model');
+      if (found) {
+        return {
+          encoderPath: found.encoder_path,
+          decoderPath: found.decoder_path,
+          tokensPath: found.tokens_path,
+          modelName: found.model_name,
+        };
+      }
+    } catch (err) {
+      console.warn('[VoiceService] Local STT auto-discovery failed:', err);
+    }
+    return null;
+  }
+
+  private async loadConfiguredLocalModel(): Promise<void> {
+    if (!isTauriRuntime) return;
+    if (this.localSttModelLoadPromise) return this.localSttModelLoadPromise;
+
+    const model = await this.resolveLocalModelPaths();
+    if (!model) return;
+
+    const lang = (this.config.language || 'ru-RU').split('-')[0];
+    const signature = [model.modelPath, model.encoderPath, model.decoderPath, model.tokensPath, lang].join('|');
+    if (signature === this.localSttModelSignature) return;
+    this.localSttModelSignature = signature;
+
+    this.localSttModelLoadPromise = import('@tauri-apps/api/core').then(({ invoke }) => invoke('voice_load_model', {
+      config: model.modelType === 'GigaAM' ? {
+        type: 'GigaAM', model: model.modelPath, tokens: model.tokensPath,
+      } : {
+        type: 'Whisper',
+        encoder: model.encoderPath,
+        decoder: model.decoderPath,
+        tokens: model.tokensPath,
+        language: lang,
+      },
+    })).then(() => {
+      this.activeLocalModelName = model.modelName || model.encoderPath.split(/[\\/]/).pop() || 'Whisper';
+      console.info('[VoiceService] Local STT model loaded:', this.activeLocalModelName);
+    }).catch((error) => {
+      this.localSttModelSignature = null;
+      this.activeLocalModelName = null;
+      console.error('[VoiceService] Local STT model could not be loaded:', error);
+      this.notifyError(`Не удалось загрузить локальную STT-модель: ${String(error)}`);
+      throw error;
+    }).finally(() => {
+      this.localSttModelLoadPromise = null;
+    });
+    return this.localSttModelLoadPromise;
+  }
+
+  getActiveLocalModelName(): string | null {
+    return this.activeLocalModelName;
+  }
+
+  loadLocalSttModel(): Promise<void> {
+    this.autoDiscoveryAttempted = false;
+    this.localSttModelSignature = null;
+    return this.loadConfiguredLocalModel();
   }
 
   // ─── Event listeners ────────────────────────────────────────────────────────
@@ -241,7 +335,7 @@ export class VoiceService {
   async startWakeWordListening() {
     if (!this.config.sttEnabled) return;
 
-    await this.requestMicPermission();
+    if (!(await this.requestMicPermission())) return;
 
     this.stopAllTimers();
     this.destroyRecognition();
@@ -249,6 +343,19 @@ export class VoiceService {
 
     this.isWakeWordMode = true;
     this.isCommandMode = false;
+    this.lastSpeechTime = 0;
+    const recording = await this.audioRecorder.start({
+      meterOnly: true,
+      onVolume: (volume) => {
+        if (this.audioRecorder.speechDetected && volume > 8) this.lastSpeechTime = Date.now();
+      },
+      onSpeechStart: () => { this.lastSpeechTime = Date.now(); },
+    });
+    if (!recording) {
+      this.isWakeWordMode = false;
+      this.notifyError('Не удалось открыть микрофон для голосовой активации.');
+      return;
+    }
     this.wakeWordRestartCount = 0;
     this.initRecognition(true /* continuous */);
     this.setState('idle');
@@ -280,6 +387,7 @@ export class VoiceService {
     this.destroyRecognition();
     this.lastCapturedText = '';
     this.interimAccumulator = '';
+    this.hasAudioSpeech = false;
     this.isWakeWordMode = false;
     this.isCommandMode = true;
     this.isFollowUpWindow = true;
@@ -288,17 +396,29 @@ export class VoiceService {
     this.followUpListeners.forEach((l) => l(true));
 
     this.followUpTimer = setTimeout(() => {
-      if (this.isCommandMode && !this.lastCapturedText && !this.interimAccumulator) {
+      if (this.isCommandMode && !this.hasAudioSpeech && !this.lastCapturedText && !this.interimAccumulator) {
         this.isFollowUpWindow = false;
         this.followUpListeners.forEach((l) => l(false));
         this.stopListening();
       }
     }, duration);
 
-    await this.audioRecorder.start({
+    const recordingStarted = await this.audioRecorder.start({
       onVolume: (vol) => this.notifyVolume(vol),
+      onSpeechStart: () => {
+        this.hasAudioSpeech = true;
+        if (this.followUpTimer) {
+          clearTimeout(this.followUpTimer);
+          this.followUpTimer = null;
+        }
+        if (!this.maxCommandTimer) {
+          this.maxCommandTimer = setTimeout(() => {
+            if (this.isCommandMode) this.stopListening();
+          }, MAX_COMMAND_MS);
+        }
+      },
       onSilence: () => {
-        if (this.isCommandMode && (this.lastCapturedText || this.interimAccumulator)) {
+        if (this.isCommandMode && (this.hasAudioSpeech || this.lastCapturedText || this.interimAccumulator)) {
           this.isFollowUpWindow = false;
           this.followUpListeners.forEach((l) => l(false));
           this.stopListening();
@@ -306,7 +426,16 @@ export class VoiceService {
       },
     });
 
-    if (isSpeechRecognitionSupported) {
+    if (!recordingStarted) {
+      this.isCommandMode = false;
+      this.isFollowUpWindow = false;
+      this.followUpListeners.forEach((l) => l(false));
+      this.setState('idle');
+      this.notifyError('Не удалось начать запись с микрофона. Проверьте разрешение и выбранное устройство ввода.');
+      return;
+    }
+
+    if (isSpeechRecognitionSupported && !isTauriRuntime) {
       this.initRecognition(false);
     }
   }
@@ -325,17 +454,25 @@ export class VoiceService {
     }
 
     this.stopAllTimers();
+    this.audioRecorder.cancel();
     this.destroyRecognition();
     this.lastCapturedText = '';
     this.interimAccumulator = '';
+    this.hasAudioSpeech = false;
 
     this.isWakeWordMode = false;
     this.isCommandMode = true;
     this.setState('listening');
 
+    // Ensure local model load kicked off if available (non-blocking)
+    void this.loadConfiguredLocalModel().catch(() => {});
+
     // 1. Запускаем AudioRecorder с анализатором громкости и VAD
-    await this.audioRecorder.start({
+    const recordingStarted = await this.audioRecorder.start({
       onVolume: (vol) => this.notifyVolume(vol),
+      onSpeechStart: () => {
+        this.hasAudioSpeech = true;
+      },
       onSilence: () => {
         // При наступлении тишины после речи финализируем запись
         if (this.isCommandMode) {
@@ -344,6 +481,14 @@ export class VoiceService {
       },
     });
 
+    if (!recordingStarted) {
+      this.isCommandMode = false;
+      this.setState('error');
+      this.notifyError('Не удалось начать запись с микрофона. Проверьте разрешение и выбранное устройство ввода.');
+      setTimeout(() => this.setState('idle'), 2500);
+      return;
+    }
+
     // Максимальный таймаут записи, предотвращающий зависание в режиме слушания
     this.maxCommandTimer = setTimeout(() => {
       if (this.isCommandMode) {
@@ -351,8 +496,10 @@ export class VoiceService {
       }
     }, MAX_COMMAND_MS);
 
-    // 2. Если Web Speech API доступен — запускаем параллельно
-    if (isSpeechRecognitionSupported) {
+    // Browser builds can use Web Speech as a parallel recognizer. In Tauri,
+    // finishing on Web Speech's first final result can truncate the audio blob
+    // before native/cloud STT receives the complete command.
+    if (isSpeechRecognitionSupported && !isTauriRuntime) {
       this.initRecognition(false);
     }
   }
@@ -376,6 +523,7 @@ export class VoiceService {
     }
 
     // Останавливаем аудио-запись
+    const speechDetected = this.hasAudioSpeech || this.audioRecorder.speechDetected;
     const audioBlob = await this.audioRecorder.stop();
 
     if (this._state === 'listening') {
@@ -383,26 +531,61 @@ export class VoiceService {
     }
 
     if (wasCommandMode) {
-      const captured = (this.lastCapturedText || this.interimAccumulator).trim();
-
-      if (captured) {
+      // Silence and background noise must never be sent to an ASR model.
+      if (!speechDetected) {
         this._stopInProgress = false;
-        this.onCommandReceived(captured);
-      } else if (audioBlob && audioBlob.size > 2000) {
-        // Задействуем транскрипцию через Gemini / Groq / OpenAI
+        this.setState('idle');
+        if (!wasFollowUp) this.notifyError('Голос не обнаружен. Нажмите микрофон и произнесите команду.');
+        if (this.config.continuousWakeWord) setTimeout(() => this.startWakeWordListening(), 400);
+        return;
+      }
+      const captured = (this.lastCapturedText || this.interimAccumulator).trim();
+      const hasCloudStt = this.config.cloudProviders?.some((provider) =>
+        ['groq', 'openai', 'gemini'].includes(provider.id) && provider.enabled && provider.apiKey?.trim()
+      ) ?? false;
+
+      // Desktop commands must come from the recorded-audio STT. Web Speech can
+      // hallucinate actionable commands from unrelated speech or background audio.
+      if (audioBlob && audioBlob.size > 500) {
         this.setState('thinking');
         const lang = (this.config.language || 'ru-RU').split('-')[0];
-        const transcribedText = await transcribeAudioBlob(audioBlob, this.config.cloudProviders, lang);
+        const model = this.config.localSttModel;
+        const explicitLocalModel = Boolean(model?.encoderPath && model.decoderPath && model.tokensPath);
+        if (this.localSttModelLoadPromise) {
+          await this.localSttModelLoadPromise.catch(() => {});
+        }
+        const transcription = await transcribeAudioBlob(
+          audioBlob,
+          this.config.cloudProviders,
+          lang,
+          explicitLocalModel,
+          this.config.sttMode || 'auto',
+        );
         this._stopInProgress = false;
-        if (transcribedText) {
-          this.onCommandReceived(transcribedText);
+        if (transcription.text && !isAcousticHallucination(transcription.text)) {
+          this.onCommandReceived(transcription.text);
+        } else if (!isTauriRuntime && captured) {
+          // Browser builds can use their native browser recognizer as a fallback.
+          this.onCommandReceived(captured);
         } else {
           this.setState('idle');
           if (!wasFollowUp) {
-            this.notifyError('Голос записан, но распознать текст не удалось. Убедитесь, что настроен API-ключ Gemini или Groq.');
+            this.notifyError(`Речь не распознана. ${transcription.error || 'Проверьте STT-провайдера и повторите команду.'}`);
           }
           if (this.config.continuousWakeWord) {
             setTimeout(() => this.startWakeWordListening(), 400);
+          }
+        }
+      } else if (captured) {
+        this._stopInProgress = false;
+        if (!isTauriRuntime) {
+          this.onCommandReceived(captured);
+        } else {
+          this.setState('idle');
+          if (!wasFollowUp) {
+            this.notifyError(hasCloudStt
+              ? 'Запись слишком короткая для проверки. Удерживайте микрофон и повторите фразу.'
+              : 'Для голосовых команд в приложении добавьте STT API-ключ Groq, OpenAI или Gemini в настройках.');
           }
         }
       } else {
@@ -455,7 +638,11 @@ export class VoiceService {
         return;
       }
 
-      this.transcriptListeners.forEach((l) => l(transcript, isFinal));
+      if (this.isWakeWordMode && Date.now() - this.lastSpeechTime > 4000) return;
+      if (this.isWakeWordMode || this.hasAudioSpeech) {
+        this.transcriptListeners.forEach((l) => l(transcript, isFinal));
+      }
+      if (this.isCommandMode && !this.hasAudioSpeech) return;
 
       if (this.isWakeWordMode) {
         const lower = transcript.toLowerCase();

@@ -4,8 +4,114 @@
 import { Skill, SandboxLevel, validateSkillSandbox } from './sandbox';
 export type { Skill };
 
-const isTauri = typeof window !== 'undefined' && '__TAURI__' in window;
+const isTauri = typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
 const LS_KEY = 'jarvis-skills';
+const LEARNED_LS_KEY = 'jarvis-learned-phrases-v2';
+const LEGACY_LEARNED_LS_KEY = 'jarvis-learned-phrases';
+const STATS_LS_KEY = 'jarvis-skill-stats';
+const MAX_LEARNED_PHRASES_PER_SKILL = 20;
+
+// One-time cleanup of poisoned v1 auto-learned phrases created before E5 margin calibration
+if (typeof window !== 'undefined' && window.localStorage) {
+  try { window.localStorage.removeItem(LEGACY_LEARNED_LS_KEY); } catch { /* ok */ }
+}
+
+interface LearnedStore {
+  [skillId: string]: { ru: string[]; en: string[] };
+}
+
+interface SkillStatsStore {
+  [skillId: string]: { executionCount: number; lastExecutedAt: string };
+}
+
+let _learnedCache: LearnedStore | null = null;
+let _statsCache: SkillStatsStore | null = null;
+let _indexSynced = false;
+
+function normalizePhrase(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/^(эй[\s,]+|hey[\s,]+|слушай[\s,]+)?(джарвис|джарвес|дарвис|jarvis|жарвис|джарвіс)[\s,:.;!?-]*/i, '')
+    .replace(/[.,!?;:…]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function toRustSlots(slots?: Skill['slots']): Record<string, { default?: string; context_words?: string[]; pattern?: string }> | undefined {
+  if (!slots || Object.keys(slots).length === 0) return undefined;
+  const out: Record<string, { default?: string; context_words?: string[]; pattern?: string }> = {};
+  for (const [k, v] of Object.entries(slots)) {
+    out[k] = {
+      default: v.default,
+      context_words: v.contextWords,
+      pattern: v.pattern,
+    };
+  }
+  return out;
+}
+
+function loadLearnedFromLs(): LearnedStore {
+  try {
+    const raw = localStorage.getItem(LEARNED_LS_KEY);
+    return raw ? (JSON.parse(raw) as LearnedStore) : {};
+  } catch {
+    return {};
+  }
+}
+
+function loadStatsFromLs(): SkillStatsStore {
+  try {
+    const raw = localStorage.getItem(STATS_LS_KEY);
+    return raw ? (JSON.parse(raw) as SkillStatsStore) : {};
+  } catch {
+    return {};
+  }
+}
+
+async function readLearnedStore(): Promise<LearnedStore> {
+  if (_learnedCache) return _learnedCache;
+  if (isTauri) {
+    try {
+      const { readTextFile, exists } = await import('@tauri-apps/plugin-fs');
+      const { appDataDir } = await import('@tauri-apps/api/path');
+      const path = `${await appDataDir()}sysforge/learned-phrases-v2.json`;
+      if (await exists(path)) {
+        _learnedCache = JSON.parse(await readTextFile(path)) as LearnedStore;
+        return _learnedCache;
+      }
+    } catch { /* fallback */ }
+  }
+  _learnedCache = loadLearnedFromLs();
+  return _learnedCache;
+}
+
+async function writeLearnedStore(store: LearnedStore): Promise<void> {
+  _learnedCache = store;
+  try { localStorage.setItem(LEARNED_LS_KEY, JSON.stringify(store)); } catch { /* ok */ }
+  if (isTauri) {
+    try {
+      const { writeTextFile, mkdir, exists } = await import('@tauri-apps/plugin-fs');
+      const { appDataDir } = await import('@tauri-apps/api/path');
+      const dir = `${await appDataDir()}sysforge`;
+      if (!(await exists(dir))) await mkdir(dir, { recursive: true });
+      await writeTextFile(`${dir}/learned-phrases-v2.json`, JSON.stringify(store, null, 2));
+    } catch (err) {
+      console.warn('[SkillRegistry] Failed to persist learned phrases:', err);
+    }
+  }
+}
+
+async function readStatsStore(): Promise<SkillStatsStore> {
+  if (_statsCache) return _statsCache;
+  _statsCache = loadStatsFromLs();
+  return _statsCache;
+}
+
+function writeStatsStore(store: SkillStatsStore): void {
+  _statsCache = store;
+  try { localStorage.setItem(STATS_LS_KEY, JSON.stringify(store)); } catch { /* ok */ }
+}
 
 // ─── Сериализация ─────────────────────────────────────────────────────────────
 
@@ -106,10 +212,14 @@ export class SkillRegistry {
 
     if (isTauri) {
       await tauriSaveSkill(skill);
-      // Запросить перестройку индекса если ONNX доступен
       try {
         const { invoke } = await import('@tauri-apps/api/core');
-        await invoke('jarvis_reindex_skill', { skillId: skill.id }).catch(() => {});
+        const allPhrases = [...(skill.phrases.ru || []), ...(skill.phrases.en || [])];
+        await invoke('jarvis_reindex_skill', {
+          skillId: skill.id,
+          phrases: allPhrases,
+          slots: toRustSlots(skill.slots) ?? null,
+        }).catch(() => {});
       } catch { /* ONNX может быть недоступен */ }
     } else {
       const all = lsGetAll();
@@ -120,17 +230,155 @@ export class SkillRegistry {
 
   async loadSkill(id: string): Promise<Skill | null> {
     if (isTauri) {
-      return tauriLoadSkill(id);
+      const found = await tauriLoadSkill(id);
+      if (found) return found;
+    } else {
+      const all = lsGetAll();
+      if (all[id]) return all[id];
     }
-    const all = lsGetAll();
-    return all[id] ?? null;
+    return null;
   }
 
   async listSkills(): Promise<Skill[]> {
-    if (isTauri) {
-      return tauriListSkills();
+    const userSkills = isTauri ? await tauriListSkills() : Object.values(lsGetAll());
+    const stats = await readStatsStore();
+    return userSkills.map((s) => ({
+      ...s,
+      executionCount: Math.max(s.executionCount || 0, stats[s.id]?.executionCount || 0),
+      lastExecutedAt: stats[s.id]?.lastExecutedAt || s.lastExecutedAt,
+    }));
+  }
+
+  /** All skills (builtins merged with auto-learned phrases + user-created skills). */
+  async getAllSkills(): Promise<Skill[]> {
+    const [learned, stats, userSkills] = await Promise.all([
+      readLearnedStore(),
+      readStatsStore(),
+      this.listSkills(),
+    ]);
+    const userIds = new Set(userSkills.map((s) => s.id));
+    const builtins = this.getBuiltinSkills()
+      .filter((b) => !userIds.has(b.id))
+      .map((b) => {
+        const extra = learned[b.id];
+        const st = stats[b.id];
+        const ru = Array.from(new Set([...(b.phrases.ru || []), ...(extra?.ru || [])]));
+        const en = Array.from(new Set([...(b.phrases.en || []), ...(extra?.en || [])]));
+        return {
+          ...b,
+          phrases: { ru, en },
+          executionCount: st?.executionCount ?? b.executionCount,
+          lastExecutedAt: st?.lastExecutedAt ?? b.lastExecutedAt,
+        };
+      });
+    return [...builtins, ...userSkills];
+  }
+
+  /**
+   * Auto-learn a new phrase phrasing for an existing skill (builtin or user).
+   * Persists to disk/localStorage and immediately re-indexes the Rust intent engine.
+   */
+  async learnPhrase(skillId: string, rawPhrase: string): Promise<boolean> {
+    const phrase = normalizePhrase(rawPhrase);
+    if (!phrase || phrase.length < 4 || phrase.length > 80) return false;
+    // Do not learn questions or complaints
+    if (/(почему|зачем|что\s+случил|не\s+работа|не\s+открыл|не\s+запусти|привет|спасибо)/i.test(phrase)) {
+      return false;
     }
-    return Object.values(lsGetAll());
+
+    const isCyrillic = /[а-яё]/i.test(phrase);
+    const langKey: 'ru' | 'en' = isCyrillic ? 'ru' : 'en';
+
+    const allSkills = await this.getAllSkills();
+    const skill = allSkills.find((s) => s.id === skillId);
+    if (!skill) return false;
+
+    const existing = [...(skill.phrases.ru || []), ...(skill.phrases.en || [])].map(normalizePhrase);
+    if (existing.includes(phrase)) return false;
+
+    if (skill.createdBy === 'user') {
+      const target = await this.loadSkill(skillId);
+      if (!target) return false;
+      const list = [...(target.phrases[langKey] || [])];
+      if (list.length >= MAX_LEARNED_PHRASES_PER_SKILL + 10) return false;
+      list.push(phrase);
+      target.phrases = { ...target.phrases, [langKey]: list };
+      await this.saveSkill(target);
+      console.info(`[SkillRegistry] Learned phrase "${phrase}" for user skill "${skillId}"`);
+      return true;
+    }
+
+    // Built-in skill: store learned alias separately so builtins stay clean
+    const store = await readLearnedStore();
+    const entry = store[skillId] || { ru: [], en: [] };
+    if (entry[langKey].length >= MAX_LEARNED_PHRASES_PER_SKILL) return false;
+    entry[langKey] = [...entry[langKey], phrase];
+    store[skillId] = entry;
+    await writeLearnedStore(store);
+
+    if (isTauri) {
+      try {
+        const { invoke } = await import('@tauri-apps/api/core');
+        const combinedPhrases = Array.from(new Set([
+          ...(skill.phrases.ru || []),
+          ...(skill.phrases.en || []),
+          phrase,
+        ]));
+        await invoke('jarvis_reindex_skill', {
+          skillId: skill.id,
+          phrases: combinedPhrases,
+          slots: toRustSlots(skill.slots) ?? null,
+        }).catch(() => {});
+      } catch { /* ok */ }
+    }
+    console.info(`[SkillRegistry] Learned phrase "${phrase}" for builtin skill "${skillId}"`);
+    return true;
+  }
+
+  /** Record skill execution count without duplicating builtin skills into user storage. */
+  async recordExecution(skill: Skill): Promise<void> {
+    const stats = await readStatsStore();
+    const prev = stats[skill.id]?.executionCount ?? skill.executionCount ?? 0;
+    stats[skill.id] = {
+      executionCount: prev + 1,
+      lastExecutedAt: new Date().toISOString(),
+    };
+    writeStatsStore(stats);
+    if (skill.createdBy === 'user') {
+      const target = await this.loadSkill(skill.id);
+      if (target) {
+        target.executionCount = stats[skill.id].executionCount;
+        target.lastExecutedAt = stats[skill.id].lastExecutedAt;
+        if (isTauri) {
+          await tauriSaveSkill(target).catch(() => {});
+        } else {
+          const all = lsGetAll();
+          all[target.id] = target;
+          lsSetAll(all);
+        }
+      }
+    }
+  }
+
+  /** Synchronize ALL builtin (+ learned) and user skills into the Rust semantic index. */
+  async syncIntentIndex(force = false): Promise<void> {
+    if (!isTauri) return;
+    if (_indexSynced && !force) return;
+    _indexSynced = true;
+    try {
+      const allSkills = await this.getAllSkills();
+      const payload = allSkills.map((s) => ({
+        id: s.id,
+        phrases: Array.from(new Set([...(s.phrases.ru || []), ...(s.phrases.en || [])])),
+        slots: toRustSlots(s.slots) ?? null,
+      }));
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('jarvis_build_intent_index', { skills: payload, replace: true });
+      console.info(`[SkillRegistry] Synced ${payload.length} skills to Rust intent index`);
+    } catch (err) {
+      _indexSynced = false;
+      console.warn('[SkillRegistry] Failed to sync intent index:', err);
+    }
   }
 
   async deleteSkill(id: string): Promise<void> {
@@ -138,7 +386,11 @@ export class SkillRegistry {
       await tauriDeleteSkill(id);
       try {
         const { invoke } = await import('@tauri-apps/api/core');
-        await invoke('jarvis_reindex_skill', { skillId: id }).catch(() => {});
+        await invoke('jarvis_reindex_skill', {
+          skillId: id,
+          phrases: null,
+          slots: null,
+        }).catch(() => {});
       } catch { /* ok */ }
     } else {
       const all = lsGetAll();
@@ -305,7 +557,7 @@ export class SkillRegistry {
           en: ['close calculator', 'quit calculator', 'kill calc', 'exit calculator'],
         },
         slots: {},
-        steps: [{ tool: 'close_os_app', args: { processName: 'CalculatorApp.exe' } }],
+        steps: [{ tool: 'close_os_app', args: { appName: 'CalculatorApp.exe', allProcessNames: ['CalculatorApp.exe', 'calc.exe', 'calculatorapp', 'calc'] } }],
         executionCount: 0,
         createdAt: new Date().toISOString(),
       },
@@ -352,7 +604,7 @@ export class SkillRegistry {
           en: ['close notepad', 'quit notepad', 'kill notepad', 'exit notepad'],
         },
         slots: {},
-        steps: [{ tool: 'close_os_app', args: { processName: 'notepad.exe' } }],
+        steps: [{ tool: 'close_os_app', args: { appName: 'notepad.exe', allProcessNames: ['notepad.exe', 'notepad'] } }],
         executionCount: 0,
         createdAt: new Date().toISOString(),
       },

@@ -36,6 +36,7 @@ Thumbs.db
 desktop.ini
 
 # Environment / secrets
+.jarvis-providers.local.json
 .env
 .env.*
 !.env.example
@@ -76,4 +77,5 @@ claude-code-master-prompt.md
 docs/claude-code-master-prompt.md
 *план переделки*.md
 docs/*план переделки*.md
-
+
+.fastembed_cache

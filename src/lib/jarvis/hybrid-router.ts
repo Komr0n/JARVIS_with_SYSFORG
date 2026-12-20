@@ -17,6 +17,9 @@ export interface CommandResult {
   toolResults: ToolResult[];
   matchedVia: 'direct' | 'embedding' | 'llm' | 'skill' | 'keyword';
   skillId?: string;
+  learnedNewPhrase?: boolean;
+  userPrompt?: string;
+  executedActions?: Array<{ toolName: string; args: Record<string, unknown> }>;
   pendingConfirmation?: {
     toolName: string;
     args: Record<string, unknown>;
@@ -49,17 +52,16 @@ const STOP_VERBS = new Set([
   'закрой', 'заверши', 'убей', 'останови', 'выключи', 'kill', 'close', 'stop', 'quit',
   'покажи', 'показать', 'сделай', 'do', 'show',
 ]);
-const CLOSE_INTENT = /\b(закрой|заверши|убей|останови|выключи|kill|close|stop|quit)\b/i;
-const OPEN_INTENT  = /\b(открой|запусти|старт|включи|launch|open|start)\b/i;
+const CLOSE_INTENT = /(?:^|[\s,.:;!?])(закрой|заверши|убей|останови|выключи|kill|close|stop|quit|выруби)(?:$|[\s,.:;!?])/i;
+const OPEN_INTENT  = /(?:^|[\s,.:;!?])(открой|запусти|старт|включи|launch|open|start|вруби)(?:$|[\s,.:;!?])/i;
 
-function keywordMatch(text: string): EmbeddingMatch | null {
-  const lower = text.toLowerCase();
-  const builtins = skillRegistry.getBuiltinSkills();
+function keywordMatch(text: string, skills: ReturnType<typeof skillRegistry.getBuiltinSkills>): EmbeddingMatch | null {
+  const lower = text.toLowerCase().replace(/[.,!?;:«»"'…()[\]{}]/g, ' ').replace(/\s+/g, ' ').trim();
   const userWantsClose = CLOSE_INTENT.test(lower);
   const userWantsOpen = OPEN_INTENT.test(lower);
   let bestMatch: { skillId: string; score: number } | null = null;
 
-  for (const skill of builtins) {
+  for (const skill of skills) {
     if (userWantsClose && skill.steps.some((s) => s.tool === 'open_system_app' || s.tool === 'open_url')) {
       continue;
     }
@@ -126,19 +128,29 @@ export async function routeCommand(
     pendingToolArgs?: Record<string, unknown>;
   } = {}
 ): Promise<CommandResult> {
-  const threshold = opts.confidenceThreshold ?? 0.70;
+  const threshold = Math.max(0.82, opts.confidenceThreshold ?? 0.88);
 
   // Сохраняем сообщение пользователя в историю
   sessionHistory.addUser(text);
 
+  // Reject bracketed/truncated ASR noise tokens (e.g. "[му", "[music]", "<|nospeech|>") before routing
+  const trimmedRaw = text.trim();
+  if (/^[\[(]\s*(му|апло|смех|тиш|вздох|шум|music|applause|laughter|silence|noise|blank)/i.test(trimmedRaw) || trimmedRaw.includes('<|')) {
+    return { response: '', toolResults: [], matchedVia: 'direct' };
+  }
+
   // ─── 0. Conversational Bypass (Приветствия, анекдоты, смоллток, жалобы, вопросы) ──────────────
-  const cleanInput = text.replace(/^(джарвис|jarvis)[,\s]+/i, '').trim();
-  const isConversational = /^(привет|здравствуй|хай|салам|доброе утро|добрый день|добрый вечер|как дела|кто ты|расскажи|анекдот|шутк|истори|спасибо|благодарю|hello|hi|hey|how are you|who are you|tell me)/i.test(cleanInput || text);
+  const cleanInput = text
+    .replace(/^(эй[\s,]+|hey[\s,]+)?(джарвис|джарвес|дарвис|jarvis|жарвис)[\s,:.;!?-]*/i, '')
+    .replace(/[.,!?;:…]+$/g, '')
+    .trim();
+  const isConversational = /^(привет|здравствуй|здравствуйте|хай|салам|доброе утро|добрый день|добрый вечер|как дела|кто ты|расскажи|анекдот|шутк|истори|спасибо|благодарю|hello|hi|hey|how are you|who are you|tell me)/i.test(cleanInput || text)
+    || /(истори[юия]|анекдот|шутк[уиа]|смешн|мишн)/i.test(cleanInput || text);
   const isExplicitSystemAction = /(открой|запусти|закрой|убей|найди|диск|памят|процесс|пинг|ping|сеть|терминал|очисти|дубликат|удали|покажи|статус)/i.test(text);
-  // Complaints and questions about failures — must go to LLM, not skill matching
-  const isComplaint = /\b(не\s+(открыл|работа|запусти|получи|нашёл|нашел|выполн|сработа|пон[яи]|отвеча|реагиру))|почему\b|зачем\b|что\s+случил|что\s+произошл|в\s+чём\s+дело|не\s+так\b/i.test(text);
+  // Complaints and questions about failures — must go to LLM, not skill matching (Cyrillic-safe boundaries!)
+  const isComplaint = /(?:^|[\s,.:;!?])(не\s+(открыл|работа|запусти|получи|нашёл|нашел|выполн|сработа|пон[яи]|отвеча|реагиру)|почему|зачем|что\s+случил|что\s+произошл|в\s+чём\s+дело|не\s+так)(?:$|[\s,.:;!?])/i.test(text);
   // Phantom commands that are NOT real voice commands — pure hallucinations from Web Speech API
-  const isPhantomCommand = /\b(прими\s+звонок|позвони|сколько\s+градусов|какая\s+(температура|погода)|включи\s+кондиционер|напиши\s+сообщение|отправь\s+сообщение)\b/i.test(text);
+  const isPhantomCommand = /(?:^|[\s,.:;!?])(прими\s+звонок|позвони|сколько\s+градусов|какая\s+(температура|погода)|включи\s+кондиционер|напиши\s+сообщение|отправь\s+сообщение)(?:$|[\s,.:;!?])/i.test(text);
 
   if ((isConversational && !isExplicitSystemAction) || isComplaint || isPhantomCommand) {
     const orchestrator = getOrchestrator();
@@ -152,7 +164,7 @@ export async function routeCommand(
         matchedVia: 'llm',
         providerUsed: llmResult.providerUsed,
       };
-    } catch {
+    } catch (error) {
       let fallbackResp = 'Здравствуйте, сэр! Все системы SysForge работают в штатном режиме. Чем могу помочь?';
       if (/анекдот/i.test(text)) {
         fallbackResp = 'Программист ставит на тумбочку два стакана: один с водой — на случай если захочет пить, а второй пустой — на случай если не захочет.';
@@ -162,6 +174,9 @@ export async function routeCommand(
         fallbackResp = 'Понимаю, сэр. Попробуйте повторить команду. Если проблема сохранится, проверьте настройки в ⚙️.';
       } else if (isPhantomCommand) {
         fallbackResp = 'Эта функция пока недоступна, сэр. Чем ещё могу помочь?';
+      }
+      if (error instanceof Error) {
+        fallbackResp += `\n${error.message}`;
       }
       sessionHistory.addAssistant(fallbackResp);
       return { response: fallbackResp, toolResults: [], matchedVia: 'llm' };
@@ -190,6 +205,16 @@ export async function routeCommand(
   // ─── 1. ПРЯМОЙ МАТЧИНГ (Regex) — мгновенно, без LLM ────────────────────
   const direct = directMatch(text);
   diag.direct = { matched: !!direct, toolName: direct?.toolName };
+  // Tools whose output message contains the actual answer (not just a status line)
+  const INFO_TOOLS = new Set([
+    'close_os_app', 'close_app', 'schedule_close_app',
+    'get_system_status', 'get_process_list', 'ping_host', 'traceroute_host',
+    'list_available_skills', 'discover_app', 'launch_registered_app',
+    'jarvis_analyze_disk', 'jarvis_find_duplicates', 'jarvis_audit_startup',
+    'jarvis_toggle_startup', 'jarvis_optimize_processes', 'jarvis_quarantine_process',
+    'jarvis_recycle_file', 'lock_screen',
+  ]);
+
   if (direct) {
     diag.chosenTier = 'direct';
     routingDiagnostics.unshift(diag);
@@ -205,7 +230,21 @@ export async function routeCommand(
       });
     }
 
-    const response = (direct.toolName === 'close_os_app' || direct.toolName === 'close_app')
+    if (toolResult.requiresConfirmation) {
+      const toolDef = findTool(direct.toolName);
+      return {
+        response: toolResult.message || direct.displayText,
+        toolResults: [toolResult],
+        matchedVia: 'direct',
+        pendingConfirmation: {
+          toolName: direct.toolName,
+          args: direct.args,
+          description: toolDef?.description ?? direct.toolName,
+        },
+      };
+    }
+
+    const response = (!toolResult.success || INFO_TOOLS.has(direct.toolName))
       ? (toolResult.message || direct.displayText)
       : direct.displayText;
     sessionHistory.addAssistant(response, [direct.toolName]);
@@ -217,10 +256,11 @@ export async function routeCommand(
     };
   }
 
-  const allSkills = skillRegistry.getBuiltinSkills();
+  // Load ALL skills: builtins (with learned phrases) + user-created skills
+  const allSkills = await skillRegistry.getAllSkills();
 
   // ─── 2. НЕЧЁТКИЙ МАТЧЕР ВЫСОКОЙ УВЕРЕННОСТИ (Score >= 85) ─────────────
-  const fuzzy = fuzzyMatch(text, allSkills);
+  const fuzzy = fuzzyMatch(cleanInput || text, allSkills);
   diag.fuzzy = {
     matched: !!fuzzy,
     skillId: fuzzy?.skillId,
@@ -235,7 +275,7 @@ export async function routeCommand(
 
     const skill = allSkills.find((s) => s.id === fuzzy.skillId);
     if (skill) {
-      const slots = extractSlotsForSkill(text, skill.slots as any);
+      const slots = extractSlotsForSkill(cleanInput || text, skill.slots as any);
       const result = await executeTool({
         toolName: 'load_skill',
         args: { skillId: skill.id, slots },
@@ -248,8 +288,8 @@ export async function routeCommand(
     }
   }
 
-  // ─── 3. СЕМАНТИЧЕСКИЙ МАТЧ (ONNX / FastEmbed, Confidence >= 0.70) ───────
-  const semantic = await onnxMatch(text, threshold);
+  // ─── 3. СЕМАНТИЧЕСКИЙ МАТЧ (ONNX / FastEmbed, calibrated threshold >= 0.88) ───────
+  const semantic = await onnxMatch(cleanInput || text, threshold);
   diag.embedding = {
     matched: !!semantic,
     skillId: semantic?.skill_id,
@@ -262,8 +302,8 @@ export async function routeCommand(
     if (routingDiagnostics.length > 50) routingDiagnostics.pop();
 
     const skill =
-      await skillRegistry.loadSkill(semantic.skill_id) ??
-      allSkills.find((s) => s.id === semantic.skill_id) ?? null;
+      allSkills.find((s) => s.id === semantic.skill_id) ??
+      await skillRegistry.loadSkill(semantic.skill_id) ?? null;
 
     if (skill) {
       const result = await executeTool({
@@ -286,7 +326,7 @@ export async function routeCommand(
 
     const skill = allSkills.find((s) => s.id === fuzzy.skillId);
     if (skill) {
-      const slots = extractSlotsForSkill(text, skill.slots as any);
+      const slots = extractSlotsForSkill(cleanInput || text, skill.slots as any);
       const result = await executeTool({
         toolName: 'load_skill',
         args: { skillId: skill.id, slots },
@@ -300,7 +340,7 @@ export async function routeCommand(
   }
 
   // ─── 5. Keyword fallback ────────────────────────────────────────────────
-  const kw = keywordMatch(text);
+  const kw = keywordMatch(cleanInput || text, allSkills);
   if (kw) {
     const skill = allSkills.find((s) => s.id === kw.skill_id);
     if (skill) {
@@ -339,6 +379,8 @@ export async function routeCommand(
   const toolResults: ToolResult[] = [];
   let pendingConfirmation: CommandResult['pendingConfirmation'];
   const executedTools: string[] = [];
+  const executedActions: Array<{ toolName: string; args: Record<string, unknown> }> = [];
+  let learnedNewPhrase = false;
 
   for (const action of llmResult.actions) {
     const result = await executeTool({
@@ -350,6 +392,14 @@ export async function routeCommand(
 
     toolResults.push(result);
     executedTools.push(action.toolName);
+    if (result.success) {
+      executedActions.push(action);
+      // Auto-learn phrasing when the LLM resolves a command to an existing skill
+      if (action.toolName === 'load_skill' && typeof action.args.skillId === 'string') {
+        const didLearn = await skillRegistry.learnPhrase(action.args.skillId, cleanInput || text).catch(() => false);
+        if (didLearn) learnedNewPhrase = true;
+      }
+    }
 
     if (result.requiresConfirmation) {
       const tool = findTool(action.toolName);
@@ -375,6 +425,9 @@ export async function routeCommand(
     response: finalResponse || 'Понял.',
     toolResults,
     matchedVia: 'llm',
+    learnedNewPhrase,
+    userPrompt: cleanInput || text,
+    executedActions,
     pendingConfirmation,
     providerUsed: llmResult.providerUsed,
   };

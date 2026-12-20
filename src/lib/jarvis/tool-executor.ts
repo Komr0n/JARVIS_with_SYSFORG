@@ -214,7 +214,7 @@ async function dispatchToolCall(toolName: string, args: Record<string, unknown>)
 
     // ── Full (деструктивные) ─────────────────────────────────────────────────
     case 'close_os_app': {
-      const appName = (args.appName as string) || (args.name as string) || '';
+      const appName = (args.appName as string) || (args.processName as string) || (args.name as string) || '';
       const allNames = Array.isArray(args.allProcessNames) ? (args.allProcessNames as string[]) : [appName];
       if (!appName && allNames.length === 0) return { success: false, message: 'Имя приложения не указано' };
       if (isTauri) {
@@ -441,6 +441,7 @@ async function dispatchToolCall(toolName: string, args: Record<string, unknown>)
       if (!skill) return { success: false, message: `Навык "${skillId}" не найден.` };
 
       const results: string[] = [];
+      let allSucceeded = true;
       for (const step of skill.steps) {
         const slotArgs = { ...step.args };
         // Подставляем слоты
@@ -472,13 +473,14 @@ async function dispatchToolCall(toolName: string, args: Record<string, unknown>)
           };
         }
 
+        if (!stepResult.success) allSucceeded = false;
         if (stepResult.message) results.push(stepResult.message);
       }
 
-      skill.executionCount = (skill.executionCount || 0) + 1;
-      skill.lastExecutedAt = new Date().toISOString();
-      await skillRegistry.saveSkill(skill).catch(() => {});
-      return { success: true, message: results.join('\n') };
+      if (allSucceeded) {
+        await skillRegistry.recordExecution(skill).catch(() => {});
+      }
+      return { success: allSucceeded, message: results.join('\n') };
     }
 
     case 'list_available_skills': {

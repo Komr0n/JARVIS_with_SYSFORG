@@ -69,13 +69,14 @@ export function selectJarvisVoice(text: string, preferredUri?: string): SpeechSy
   );
   if (langMatch) return langMatch;
 
-  // 4. Крайний fallback — системный голос по умолчанию
-  return voices.find((v) => v.default) || voices[0] || null;
+  return null;
 }
 
 export class JarvisTTS {
   private config: Required<JarvisTTSConfig>;
   private _isSpeaking = false;
+  private audio: HTMLAudioElement | null = null;
+  private generation = 0;
 
   constructor(cfg: JarvisTTSConfig = {}) {
     this.config = {
@@ -96,7 +97,45 @@ export class JarvisTTS {
   }
 
   /** Произнести текст с параметрами JARVIS */
-  speak(text: string, opts: { quick?: boolean; onEnd?: () => void } = {}): Promise<void> {
+  async speak(text: string, opts: { quick?: boolean; onEnd?: () => void } = {}): Promise<void> {
+    const generation = ++this.generation;
+    if (this.audio) {
+      this.audio.pause();
+      this.audio.dispatchEvent(new Event('ended'));
+      this.audio = null;
+    }
+    if (this.config.ttsEnabled && /[а-яёА-ЯЁ]/.test(text) &&
+        typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window)) {
+      this._isSpeaking = true;
+      try {
+        const { invoke } = await import('@tauri-apps/api/core');
+        const result = await invoke<{ wav_base64: string }>('voice_tts_synthesize', {
+          request: { text, engine: 'piper', language: 'ru', speed: opts.quick ? 1.1 : this.config.ttsRate },
+        });
+        if (generation !== this.generation) return;
+        await new Promise<void>((resolve, reject) => {
+          const audio = new Audio('data:audio/wav;base64,' + result.wav_base64);
+          this.audio = audio;
+          audio.onended = () => resolve();
+          audio.onerror = () => reject(new Error('Ошибка воспроизведения Piper'));
+          void audio.play().catch(reject);
+        });
+        if (generation === this.generation) {
+          this.audio = null;
+          this._isSpeaking = false;
+          opts.onEnd?.();
+        }
+        return;
+      } catch (err) {
+        console.warn('[JarvisTTS] Piper unavailable:', err);
+        if (generation !== this.generation) return;
+        this._isSpeaking = false;
+      }
+    }
+    return this.speakSystem(text, opts);
+  }
+
+  private speakSystem(text: string, opts: { quick?: boolean; onEnd?: () => void }): Promise<void> {
     return new Promise((resolve) => {
       if (!this.config.ttsEnabled || !('speechSynthesis' in window) || !text.trim()) {
         opts.onEnd?.();
@@ -112,6 +151,12 @@ export class JarvisTTS {
 
       const isRussian = /[а-яёА-ЯЁ]/i.test(text);
       const voice = selectJarvisVoice(text, this.config.ttsVoice || undefined);
+      if (isRussian && !voice) {
+        console.warn('[JarvisTTS] Russian system voice unavailable');
+        opts.onEnd?.();
+        resolve();
+        return;
+      }
 
       const utterance = new SpeechSynthesisUtterance(text);
       utterance.lang = isRussian ? 'ru-RU' : 'en-US';
@@ -164,6 +209,12 @@ export class JarvisTTS {
   }
 
   stop() {
+    this.generation++;
+    if (this.audio) {
+      this.audio.pause();
+      this.audio.dispatchEvent(new Event('ended'));
+      this.audio = null;
+    }
     try { window.speechSynthesis?.cancel(); } catch { /* ok */ }
     this._isSpeaking = false;
   }

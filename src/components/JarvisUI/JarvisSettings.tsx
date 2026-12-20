@@ -3,8 +3,8 @@
 
 import { useState, useEffect } from 'react';
 import { useSettingsStore, CloudProviderProfile } from '../../store/settingsStore';
-import { getOrchestrator } from '../../lib/jarvis/orchestrator';
-import { isSpeechRecognitionSupported, isSpeechSynthesisSupported } from '../../lib/jarvis/voice-service';
+import { JarvisOrchestrator } from '../../lib/jarvis/orchestrator';
+import { getVoiceService, isSpeechRecognitionSupported, isSpeechSynthesisSupported } from '../../lib/jarvis/voice-service';
 import { auditLog } from '../../lib/jarvis/audit-logger';
 import { skillRegistry } from '../../lib/jarvis/skill-registry';
 import { SkillCreator } from './SkillCreator';
@@ -28,6 +28,9 @@ const inputStyle: React.CSSProperties = {
   boxSizing: 'border-box',
 };
 
+const isTauriRuntime = typeof window !== 'undefined'
+  && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
+
 type Tab = 'provider' | 'voice' | 'thresholds' | 'skills' | 'audit' | 'diagnostics';
 
 export function JarvisSettings({ isOpen, onClose }: JarvisSettingsProps) {
@@ -46,6 +49,7 @@ export function JarvisSettings({ isOpen, onClose }: JarvisSettingsProps) {
   const [skillCreatorOpen, setSkillCreatorOpen] = useState(false);
   const [editingSkill, setEditingSkill] = useState<Skill | null>(null);
   const [selectedProviderId, setSelectedProviderId] = useState<string>(jarvis.activeCloudProviderId || 'gemini');
+  const [localSttStatus, setLocalSttStatus] = useState('Локальная модель не загружена');
 
   useEffect(() => {
     if (!isOpen) return;
@@ -54,6 +58,22 @@ export function JarvisSettings({ isOpen, onClose }: JarvisSettingsProps) {
     window.speechSynthesis?.addEventListener('voiceschanged', loadVoices);
     skillRegistry.listSkills().then(setSkills);
     setAuditEntries(auditLog.getMemoryLog());
+    if (tab === 'voice' && isTauriRuntime) {
+      import('@tauri-apps/api/core').then(async ({ invoke }) => {
+        const loaded = await invoke<boolean>('voice_is_model_loaded');
+        const activeName = getVoiceService().getActiveLocalModelName();
+        if (loaded) {
+          setLocalSttStatus(`Локальная модель загружена${activeName ? `: ${activeName}` : ''}.`);
+        } else {
+          const found = await invoke<{ model_name: string } | null>('voice_find_local_stt_model');
+          setLocalSttStatus(
+            found
+              ? `Найдена локальная модель: ${found.model_name} (нажмите «Загрузить» или начните голосовой ввод).`
+              : 'Локальная модель не найдена и не загружена'
+          );
+        }
+      }).catch((error) => setLocalSttStatus(`Не удалось проверить локальную модель: ${String(error)}`));
+    }
 
     return () => window.speechSynthesis?.removeEventListener('voiceschanged', loadVoices);
   }, [isOpen, tab]);
@@ -68,9 +88,47 @@ export function JarvisSettings({ isOpen, onClose }: JarvisSettingsProps) {
   const updateLocal = (patch: Partial<typeof cfg.local>) => update({ local: { ...cfg.local, ...patch } });
   const updateVoice = (patch: Partial<typeof cfg.voice>) => update({ voice: { ...cfg.voice, ...patch } });
 
+  const chooseLocalSttFile = async (field: 'encoderPath' | 'decoderPath' | 'tokensPath') => {
+    try {
+      const { open } = await import('@tauri-apps/plugin-dialog');
+      const selected = await open({
+        multiple: false,
+        filters: [{ name: field === 'tokensPath' ? 'Token table' : 'ONNX model', extensions: field === 'tokensPath' ? ['txt'] : ['onnx'] }],
+      });
+      if (typeof selected === 'string') {
+        updateVoice({
+          localSttModel: { ...cfg.voice.localSttModel, [field]: selected },
+        });
+      }
+    } catch (error) {
+      setLocalSttStatus(`Не удалось выбрать файл: ${String(error)}`);
+    }
+  };
+
+  const loadLocalSttModel = async () => {
+    const model = cfg.voice.localSttModel;
+    const hasExplicit = Boolean(model?.encoderPath && model.decoderPath && model.tokensPath);
+    setLocalSttStatus(hasExplicit ? 'Загружаю выбранную модель…' : 'Ищу и загружаю локальную модель…');
+    try {
+      const service = getVoiceService({
+        language: cfg.voice.language,
+        localSttModel: hasExplicit ? model : undefined,
+      });
+      await service.loadLocalSttModel();
+      const name = service.getActiveLocalModelName();
+      setLocalSttStatus(
+        name
+          ? `Локальная модель загружена (${name}). Команды будут распознаваться на устройстве.`
+          : 'Локальная модель не найдена. Выберите encoder, decoder и tokens.txt вручную.'
+      );
+    } catch (error) {
+      setLocalSttStatus(`Ошибка загрузки модели: ${String(error)}`);
+    }
+  };
+
   const testProvider = async (profile: CloudProviderProfile) => {
     setTestingId(profile.id);
-    const orch = getOrchestrator({
+    const orch = new JarvisOrchestrator({
       provider: 'cloud',
       local: cfg.local,
       cloud: { apiKey: profile.apiKey, model: profile.model, baseUrl: profile.baseUrl },
@@ -90,7 +148,7 @@ export function JarvisSettings({ isOpen, onClose }: JarvisSettingsProps) {
 
   const testLocalOllama = async () => {
     setTestingId('local');
-    const orch = getOrchestrator({
+    const orch = new JarvisOrchestrator({
       provider: 'local',
       local: cfg.local,
       cloud: cfg.cloud,
@@ -216,6 +274,11 @@ export function JarvisSettings({ isOpen, onClose }: JarvisSettingsProps) {
                       <input style={inputStyle} value={cfg.local.model}
                         onChange={(e) => updateLocal({ model: e.target.value })} />
                     </Field>
+                    <label style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                      <input type="checkbox" checked={cfg.local.thinking ?? false}
+                        onChange={(e) => updateLocal({ thinking: e.target.checked })} />
+                      {' '}Thinking mode (если поддерживается моделью)
+                    </label>
                     <div>
                       <button
                         onClick={testLocalOllama}
@@ -454,6 +517,41 @@ export function JarvisSettings({ isOpen, onClose }: JarvisSettingsProps) {
                       <option value="en-US">English (en-US)</option>
                     </select>
                   </Field>
+                  <Field label="Режим STT (распознавание речи)">
+                    <select style={inputStyle} value={cfg.voice.sttMode ?? 'auto'}
+                      onChange={(e) => updateVoice({ sttMode: e.target.value as 'auto' | 'local' | 'cloud' })}>
+                      <option value="auto">auto — Groq/OpenAI Whisper v3 (лучше для русского) → локальный fallback</option>
+                      <option value="local">local — только локальная модель (офлайн, без отправки аудио)</option>
+                      <option value="cloud">cloud — только облачный STT (Groq / OpenAI / Gemini)</option>
+                    </select>
+                  </Field>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 7, border: '1px solid var(--border-color)', borderRadius: 4, padding: 9 }}>
+                    <div style={{ color: 'var(--text-primary)', fontSize: 11 }}>Локальный STT (sherpa-rs / Whisper)</div>
+                    <div style={{ color: 'var(--text-muted)', fontSize: 10, lineHeight: 1.5 }}>
+                      Выберите encoder.onnx, decoder.onnx и tokens.txt из мультиязычной Whisper-модели sherpa-onnx (для русского лучше Whisper Small/Medium или fp32 вместо .int8.onnx; не используйте модели с суффиксом .en).
+                    </div>
+                    <a href="https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models" target="_blank" rel="noreferrer"
+                      style={{ color: 'var(--accent-primary)', fontSize: 10 }}>
+                      Официальные модели sherpa-onnx (Whisper multilingual)
+                    </a>
+                    {([
+                      ['encoderPath', 'Encoder ONNX'],
+                      ['decoderPath', 'Decoder ONNX'],
+                      ['tokensPath', 'Tokens TXT'],
+                    ] as const).map(([field, label]) => (
+                      <button key={field} type="button" onClick={() => chooseLocalSttFile(field)}
+                        style={{ ...inputStyle, cursor: 'pointer', textAlign: 'left' }}>
+                        {label}: {cfg.voice.localSttModel?.[field] ? cfg.voice.localSttModel[field].split(/[\\/]/).pop() : 'выбрать файл…'}
+                      </button>
+                    ))}
+                    <button type="button" onClick={loadLocalSttModel}
+                      style={{ ...inputStyle, cursor: 'pointer', borderColor: 'var(--accent-primary)', textAlign: 'center' }}>
+                      Загрузить локальную STT-модель
+                    </button>
+                    <div role="status" style={{ color: localSttStatus.startsWith('Ошибка') ? '#ef4444' : 'var(--text-muted)', fontSize: 10 }}>
+                      {localSttStatus}
+                    </div>
+                  </div>
                   <Field label="Wake word">
                     <input style={inputStyle} value={cfg.voice.wakeWord}
                       onChange={(e) => updateVoice({ wakeWord: e.target.value })}

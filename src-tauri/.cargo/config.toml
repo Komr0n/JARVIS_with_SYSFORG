@@ -1,2 +1,2 @@
 [env]
-LIBCLANG_PATH = "C:\\Users\\user\\AppData\\Local\\Programs\\Python\\Python310\\Lib\\site-packages\\clang\\native"
+LIBCLANG_PATH = "C:\\Program Files\\LLVM\\bin"

@@ -48,6 +48,17 @@ impl Default for TtsEngine {
 }
 
 impl TtsEngine {
+    pub fn ensure_piper(&mut self, root: &Path) -> Result<(), String> {
+        if self.vits_model_path.is_some() { return Ok(()); }
+        let model = root.join("ru_RU-dmitri-medium.onnx");
+        let tokens = root.join("tokens.txt");
+        let data = root.join("espeak-ng-data");
+        if !model.is_file() || !tokens.is_file() || !data.is_dir() {
+            return Err("Не найдены файлы русского голоса Piper".into());
+        }
+        self.init_piper(&model, &tokens, Some(&data))
+    }
+
     pub fn new() -> Self {
         Self {
             vits_tts: Mutex::new(None),

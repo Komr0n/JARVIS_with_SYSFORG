@@ -7,13 +7,20 @@
     "store:default",
     "dialog:default",
     "dialog:allow-open",
+    "dialog:allow-save",
+    "shell:default",
+    "shell:allow-open",
     "fs:allow-read",
     "fs:allow-write",
     "fs:allow-remove",
     {
       "identifier": "fs:scope",
       "allow": [
-        { "path": "$APPDATA/sysforge/**" }
+        { "path": "$APPDATA/sysforge/**" },
+        { "path": "$HOME/**" },
+        { "path": "$DESKTOP/**" },
+        { "path": "$DOCUMENT/**" },
+        { "path": "$DOWNLOAD/**" }
       ]
     }
   ]
