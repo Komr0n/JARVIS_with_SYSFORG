@@ -4,6 +4,7 @@
 import { findTool } from './tools-schema';
 import { auditLog } from './audit-logger';
 import { skillRegistry } from './skill-registry';
+import { useAgentStore } from '../../store/agentStore';
 
 const isTauri = typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
 
@@ -12,6 +13,9 @@ export interface ToolRequest {
   args: Record<string, unknown>;
   userConfirmedDestructive?: boolean;
   confirmationToken?: string;
+  sessionId?: string;
+  taskId?: string;
+  requestedBy?: string;
   matchedVia: 'embedding' | 'llm' | 'skill' | 'direct' | 'keyword';
   skillName?: string;
 }
@@ -21,6 +25,11 @@ export interface ToolResult {
   data?: unknown;
   message?: string;
   requiresConfirmation?: boolean;
+  errorCode?: string;
+  source?: 'built_in' | 'plugin' | 'mcp';
+  trustLevel?: 'trusted_internal' | 'untrusted_data';
+  auditRecordId?: number;
+  durationMs?: number;
 }
 
 // Callback для обновления windowStore (устанавливается из App.tsx)
@@ -510,99 +519,211 @@ async function dispatchToolCall(toolName: string, args: Record<string, unknown>)
 
 export async function executeTool(request: ToolRequest): Promise<ToolResult> {
   const toolDef = findTool(request.toolName);
+  const callId = globalThis.crypto?.randomUUID?.() || `call-${Date.now()}`;
+  const agentStore = useAgentStore.getState();
+  const sessionId = request.sessionId || agentStore.activeTask?.sessionId || 'default-session';
+  const taskId = request.taskId || agentStore.activeTask?.taskId || 'default-task';
+  const requestedBy = request.requestedBy || 'agent';
+  const startedAt = Date.now();
 
-  // Tools that have handlers in dispatchToolCall and must NOT be forwarded to agent_execute_action
-  const isInternalUiTool = [
-    'open_app',
-    'close_app',
-    'set_theme',
-    'set_background',
-    'load_skill',
-    'system_info_echo',
-    'open_system_app',
-    'open_url',
-    'discover_app',
-    'launch_registered_app',
-    'close_os_app',
-    'schedule_close_app',
-    'ping_host',
-    'traceroute_host',
-    'get_system_status',
-    'get_process_list',
-    'kill_process',
-    'delete_file',
-    'jarvis_recycle_file',
-    'jarvis_analyze_disk',
-    'jarvis_find_duplicates',
-    'jarvis_audit_startup',
-    'jarvis_toggle_startup',
-    'jarvis_optimize_processes',
-    'jarvis_quarantine_process',
-    'lock_screen',
-    'list_available_skills',
-    'propose_new_skill',
-  ].includes(request.toolName);
+  agentStore.recordToolStart({ callId, taskId, toolId: request.toolName });
 
-  if (isTauri && !isInternalUiTool) {
+  // In Tauri desktop mode, EVERY tool call passes through the unified backend Security Pipeline:
+  // Registry -> Schema/Domain Validator -> Permission Policy -> Approval Manager -> Executor -> Audit Logger.
+  // No tool bypasses backend checks and no errors fall back to local execution.
+  if (isTauri) {
     try {
       const { invoke } = await import('@tauri-apps/api/core');
-      const outcome = await invoke<any>('agent_execute_action', {
-        action: request.toolName,
-        args: request.args,
+      const res = await invoke<{
+        status: 'success' | 'denied' | 'confirmation_required' | 'validation_error' | 'timeout' | 'cancelled' | 'failed';
+        message?: string;
+        data?: Record<string, unknown> | null;
+        duration_ms?: number;
+        audit_record_id?: number;
+        error?: { code?: string; message?: string };
+        source?: 'built_in' | 'plugin' | 'mcp';
+        trust_level?: 'trusted_internal' | 'untrusted_data';
+      }>('agent_execute_tool_call', {
+        call: {
+          tool_id: request.toolName,
+          arguments: request.args,
+          call_id: callId,
+          task_id: taskId,
+          session_id: sessionId,
+          requested_by: requestedBy,
+          contract_version: toolDef?.contractVersion || '1.0.0',
+        },
         confirmationToken: request.confirmationToken || null,
       });
 
-      if (outcome.status === 'confirmation_required') {
-        const { useConfirmationStore } = await import('../../store/confirmationStore');
-        useConfirmationStore.getState().requestConfirmation({
-          token: outcome.confirmation.token,
-          tier: outcome.confirmation.tier,
-          action: outcome.confirmation.action,
-          description: outcome.confirmation.description,
-          args: outcome.confirmation.args,
-          requiresDouble: outcome.confirmation.requires_double,
-          firstConfirmed: outcome.confirmation.first_confirmed,
-          onConfirmSuccess: () => {
-            executeTool({
-              ...request,
-              confirmationToken: outcome.confirmation.token,
-              userConfirmedDestructive: true,
-            });
-          },
-        });
+      const durationMs = res.duration_ms ?? (Date.now() - startedAt);
 
+      if (res.status === 'confirmation_required') {
+        agentStore.recordToolEnd({
+          callId,
+          status: 'awaiting_approval',
+          durationMs,
+          source: res.source,
+          trustLevel: res.trust_level,
+          errorCode: 'APPROVAL_REQUIRED',
+          message: res.message,
+        });
+        const conf = (res.data as { confirmation?: Record<string, unknown> } | null)?.confirmation;
+        if (conf) {
+          const { useConfirmationStore } = await import('../../store/confirmationStore');
+          useConfirmationStore.getState().requestConfirmation({
+            token: String(conf.token),
+            tier: (conf.tier as 'T0' | 'T1' | 'T2' | 'T3') || 'T2',
+            action: String(conf.action || request.toolName),
+            description: String(conf.description || res.message || request.toolName),
+            args: (conf.args as Record<string, unknown>) || request.args,
+            requiresDouble: Boolean(conf.requires_double),
+            firstConfirmed: Boolean(conf.first_confirmed),
+            expiresAtUnixSecs: typeof conf.expires_at_unix_secs === 'number' ? conf.expires_at_unix_secs : undefined,
+            onOutcome: (outcome) => {
+              const runContinuation = async (approvedResult: ToolResult) => {
+                const store = useAgentStore.getState();
+                if (store.pendingContinuation && store.pendingContinuation.pendingAction.toolName === request.toolName) {
+                  const { continueAfterApproval } = await import('./hybrid-router');
+                  await continueAfterApproval(approvedResult);
+                }
+              };
+              if (outcome.status === 'success') {
+                const delegate = (outcome.data as { delegate_to_ui?: boolean } | undefined)?.delegate_to_ui;
+                if (delegate) {
+                  void dispatchToolCall(request.toolName, request.args).then(runContinuation);
+                } else {
+                  void runContinuation({
+                    success: true,
+                    message: outcome.message,
+                    data: outcome.data,
+                    source: res.source,
+                    trustLevel: 'untrusted_data',
+                  });
+                }
+              } else {
+                void runContinuation({
+                  success: false,
+                  message: outcome.reason || outcome.message,
+                  errorCode: outcome.code,
+                  source: res.source,
+                  trustLevel: 'untrusted_data',
+                });
+              }
+            },
+          });
+        }
         return {
           success: false,
           requiresConfirmation: true,
-          message: outcome.confirmation.description,
-        };
-      } else if (outcome.status === 'denied') {
-        return {
-          success: false,
-          message: outcome.reason,
-        };
-      } else if (outcome.status === 'success') {
-        return {
-          success: true,
-          message: outcome.message,
-          data: outcome.data,
+          errorCode: 'APPROVAL_REQUIRED',
+          message: res.message || 'Требуется подтверждение пользователя',
+          source: res.source,
+          trustLevel: res.trust_level,
+          durationMs,
         };
       }
+
+      if (res.status !== 'success') {
+        const mappedStatus = res.status === 'cancelled' ? 'cancelled' : res.status === 'denied' ? 'denied' : 'failed';
+        agentStore.recordToolEnd({
+          callId,
+          status: mappedStatus,
+          durationMs,
+          source: res.source,
+          trustLevel: res.trust_level,
+          errorCode: res.error?.code || res.status.toUpperCase(),
+          auditRecordId: res.audit_record_id,
+          message: res.message || res.error?.message,
+        });
+        return {
+          success: false,
+          errorCode: res.error?.code || res.status.toUpperCase(),
+          message: res.message || res.error?.message || 'Действие отклонено политикой безопасности',
+          source: res.source,
+          trustLevel: res.trust_level,
+          auditRecordId: res.audit_record_id,
+          durationMs,
+        };
+      }
+
+      // If backend validated & audited a UI/delegated tool, run its local UI/read handler now.
+      if ((res.data as { delegate_to_ui?: boolean } | null)?.delegate_to_ui) {
+        const delegated = await dispatchToolCall(request.toolName, request.args);
+        agentStore.recordToolEnd({
+          callId,
+          status: delegated.success ? 'success' : 'failed',
+          durationMs,
+          source: res.source,
+          trustLevel: res.trust_level || 'untrusted_data',
+          auditRecordId: res.audit_record_id,
+          message: delegated.message,
+        });
+        return {
+          ...delegated,
+          source: res.source,
+          trustLevel: res.trust_level || 'untrusted_data',
+          auditRecordId: res.audit_record_id,
+          durationMs,
+        };
+      }
+
+      agentStore.recordToolEnd({
+        callId,
+        status: 'success',
+        durationMs,
+        source: res.source,
+        trustLevel: res.trust_level || 'untrusted_data',
+        auditRecordId: res.audit_record_id,
+        message: res.message,
+      });
+      return {
+        success: true,
+        message: res.message,
+        data: res.data ?? undefined,
+        source: res.source,
+        trustLevel: res.trust_level || 'untrusted_data',
+        auditRecordId: res.audit_record_id,
+        durationMs,
+      };
     } catch (err) {
-      console.warn('[ToolExecutor] Native agent_execute_action fallback to local:', err);
+      const msg = `Ошибка защищённого контура выполнения: ${(err as Error).message || String(err)}`;
+      agentStore.recordToolEnd({
+        callId,
+        status: 'failed',
+        durationMs: Date.now() - startedAt,
+        errorCode: 'IPC_ERROR',
+        message: msg,
+      });
+      // Fail-closed: never fall back to unguarded local execution on IPC failure.
+      return {
+        success: false,
+        errorCode: 'IPC_ERROR',
+        message: msg,
+      };
     }
   }
 
-  if (toolDef?.safetyLevel === 'requires_confirmation' && !request.userConfirmedDestructive) {
+  // Browser preview mode: fail-closed for unknown tools and require explicit confirmation flag for destructive ones.
+  if (!toolDef) {
+    return {
+      success: false,
+      errorCode: 'UNKNOWN_TOOL',
+      message: `Неизвестный инструмент: ${request.toolName}`,
+    };
+  }
+
+  if (toolDef.safetyLevel === 'requires_confirmation' && !request.userConfirmedDestructive) {
     return {
       success: false,
       requiresConfirmation: true,
+      errorCode: 'APPROVAL_REQUIRED',
       message: `Требуется подтверждение: ${toolDef.description}`,
     };
   }
 
   // Аудит — старт
-  if (toolDef?.requiresAudit) {
+  if (toolDef.requiresAudit) {
     auditLog.log({
       action: request.toolName,
       params: request.args,
@@ -616,7 +737,7 @@ export async function executeTool(request: ToolRequest): Promise<ToolResult> {
   try {
     const result = await dispatchToolCall(request.toolName, request.args);
 
-    if (toolDef?.requiresAudit && result.success) {
+    if (toolDef.requiresAudit && result.success) {
       auditLog.log({
         action: request.toolName,
         params: request.args,
@@ -630,7 +751,7 @@ export async function executeTool(request: ToolRequest): Promise<ToolResult> {
     return result;
   } catch (err) {
     const errorMsg = (err as Error).message;
-    if (toolDef?.requiresAudit) {
+    if (toolDef.requiresAudit) {
       auditLog.log({
         action: request.toolName,
         params: request.args,

@@ -25,9 +25,9 @@ import { skillRegistry } from './lib/jarvis/skill-registry';
 import { registerUICallbacks } from './lib/jarvis/tool-executor';
 import { getThresholdWatcher } from './lib/jarvis/threshold-watcher';
 import { useTeacherStore } from './store/teacherStore';
-import { EnglishCoachView } from './components/JarvisUI/Teacher/EnglishCoachView';
-import { FSRSReviewModal } from './components/JarvisUI/Teacher/FSRSReviewModal';
-import { ResearchStudyView } from './components/JarvisUI/Teacher/ResearchStudyView';
+const EnglishCoachView = lazy(() => import('./components/JarvisUI/Teacher/EnglishCoachView').then((m) => ({ default: m.EnglishCoachView })));
+const FSRSReviewModal = lazy(() => import('./components/JarvisUI/Teacher/FSRSReviewModal').then((m) => ({ default: m.FSRSReviewModal })));
+const ResearchStudyView = lazy(() => import('./components/JarvisUI/Teacher/ResearchStudyView').then((m) => ({ default: m.ResearchStudyView })));
 import { VoiceControlModal } from './components/JarvisUI/Voice/VoiceControlModal';
 const ClockWidget = lazy(() => import('./components/widgets/ClockWidget'));
 
@@ -355,6 +355,7 @@ export default function App() {
       </ErrorBoundary>
 
       {/* Stage 5: Teacher Module Overlays */}
+      <Suspense fallback={null}>
       {activeTeacherView === 'coach' && (
         <div style={{ position: 'fixed', inset: '4% 8%', zIndex: 9980, borderRadius: 12, overflow: 'hidden', boxShadow: '0 0 50px rgba(0,0,0,0.85)', border: '1px solid rgba(124, 106, 255, 0.4)' }}>
           <EnglishCoachView />
@@ -368,6 +369,7 @@ export default function App() {
           <ResearchStudyView />
         </div>
       )}
+      </Suspense>
 
       {/* Stage 6: Voice & Cloning Modal */}
       <VoiceControlModal />

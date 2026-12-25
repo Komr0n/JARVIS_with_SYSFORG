@@ -75,7 +75,10 @@ export interface SlotDefinition {
 export function validateSkillSandbox(skill: Skill): { valid: boolean; violatingTool?: string } {
   for (const step of skill.steps) {
     const required = TOOL_MIN_SANDBOX[step.tool];
-    if (!required) continue; // неизвестный инструмент — пропускаем
+    // Fail-closed: unknown tools are never allowed silently inside skills.
+    if (!required) {
+      return { valid: false, violatingTool: step.tool };
+    }
     if (sandboxRank(required) > sandboxRank(skill.sandbox)) {
       return { valid: false, violatingTool: step.tool };
     }

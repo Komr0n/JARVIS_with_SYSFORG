@@ -3,6 +3,7 @@
 @tailwind utilities;
 
 :root {
+  color-scheme: dark;
   --bg-primary: #0a0e1a;
   --bg-surface: #111827;
   --accent-primary: #00ff88;
@@ -14,6 +15,79 @@
   --border-color: #1e293b;
   --font-mono: 'JetBrains Mono', 'Fira Code', monospace;
   --font-ui: 'Inter', system-ui, sans-serif;
+}
+
+/* Keep native form controls consistent with the dark HUD across every app and tab. */
+input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not([type='color']):not([type='hidden']),
+textarea,
+select {
+  color: var(--text-primary);
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+}
+
+input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not([type='color']):not([type='hidden']),
+textarea,
+select {
+  font: inherit;
+}
+
+input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not([type='color']):not([type='hidden']),
+textarea,
+select {
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+}
+
+input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not([type='color']):not([type='hidden']):focus,
+textarea:focus,
+select:focus {
+  border-color: var(--accent-secondary);
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(14, 165, 233, 0.16);
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+
+select option,
+select optgroup {
+  color: var(--text-primary);
+  background: var(--bg-surface);
+}
+
+input:disabled,
+textarea:disabled,
+select:disabled {
+  color: #8491a5;
+  background-color: rgba(15, 23, 42, 0.72);
+  cursor: not-allowed;
+}
+
+input[type='checkbox'],
+input[type='radio'] {
+  accent-color: var(--accent-primary);
+}
+
+input[type='file'] {
+  color: var(--text-primary);
+}
+
+input[type='file']::file-selector-button {
+  margin-right: 8px;
+  padding: 5px 9px;
+  color: var(--text-primary);
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+input[type='file']::file-selector-button:hover {
+  border-color: var(--accent-secondary);
 }
 
 * {

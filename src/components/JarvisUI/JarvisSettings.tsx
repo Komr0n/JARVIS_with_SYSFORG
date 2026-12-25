@@ -10,6 +10,10 @@ import { skillRegistry } from '../../lib/jarvis/skill-registry';
 import { SkillCreator } from './SkillCreator';
 import { Skill, sandboxLabel } from '../../lib/jarvis/sandbox';
 import { routingDiagnostics } from '../../lib/jarvis/hybrid-router';
+import { MemoryPanel } from './MemoryPanel';
+import { ExtensionsPanel } from './ExtensionsPanel';
+import { BackgroundTasksPanel } from './BackgroundTasksPanel';
+import { IntegrationsPanel } from './IntegrationsPanel';
 
 interface JarvisSettingsProps {
   isOpen: boolean;
@@ -31,7 +35,7 @@ const inputStyle: React.CSSProperties = {
 const isTauriRuntime = typeof window !== 'undefined'
   && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
 
-type Tab = 'provider' | 'voice' | 'thresholds' | 'skills' | 'audit' | 'diagnostics';
+type Tab = 'provider' | 'voice' | 'thresholds' | 'skills' | 'audit' | 'diagnostics' | 'memory' | 'extensions' | 'tasks' | 'integrations';
 
 export function JarvisSettings({ isOpen, onClose }: JarvisSettingsProps) {
   const { jarvis, setJarvisConfig, updateCloudProvider } = useSettingsStore((s) => ({
@@ -171,6 +175,10 @@ export function JarvisSettings({ isOpen, onClose }: JarvisSettingsProps) {
   };
 
   const TABS: { id: Tab; label: string }[] = [
+    { id: 'extensions', label: 'Расширения' },
+    { id: 'memory', label: 'Память' },
+    { id: 'tasks', label: 'Задачи' },
+    { id: 'integrations', label: 'Интеграции' },
     { id: 'provider', label: '🧠 ИИ Провайдеры' },
     { id: 'voice', label: '🎙️ Голос' },
     { id: 'skills', label: '🔧 Навыки' },
@@ -239,6 +247,10 @@ export function JarvisSettings({ isOpen, onClose }: JarvisSettingsProps) {
 
           {/* Body */}
           <div style={{ flex: 1, overflowY: 'auto', padding: '16px 18px' }}>
+            {tab === 'memory' && <MemoryPanel />}
+            {tab === 'extensions' && <ExtensionsPanel />}
+            {tab === 'tasks' && <BackgroundTasksPanel />}
+            {tab === 'integrations' && <IntegrationsPanel />}
 
             {/* ── Provider Tab ── */}
             {tab === 'provider' && (

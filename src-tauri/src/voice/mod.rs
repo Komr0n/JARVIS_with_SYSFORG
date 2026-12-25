@@ -12,7 +12,7 @@ use capture::{list_input_devices, AudioCapture, AudioDeviceInfo};
 pub use engine::{SttEngine, SttModelConfig, TranscriptionOutput};
 use vad::VoiceActivityDetector;
 
-pub use barge_in::BargeInDetector;
+pub use barge_in::{BargeInDetector, BargeInMetrics};
 pub use clone_sidecar::{
     SidecarHardwareInfo, VoiceCloneComparison, VoiceCloneSidecarManager, VoiceEnrollmentResult,
 };
@@ -40,6 +40,22 @@ pub struct BargeInStats {
     pub enabled: bool,
     pub is_speaking: bool,
     pub barge_in_count: u64,
+    pub sample_rate_hz: u32,
+    pub last_frame_samples: usize,
+    pub speech_frames_threshold: u64,
+    pub min_confirmation_window_ms: f64,
+    pub last_onset_to_trigger_ms: Option<f64>,
+    pub min_onset_to_trigger_ms: Option<f64>,
+    pub max_onset_to_trigger_ms: Option<f64>,
+    pub last_stop_latency_ms: Option<f64>,
+    pub min_stop_latency_ms: Option<f64>,
+    pub max_stop_latency_ms: Option<f64>,
+    pub avg_stop_latency_ms: Option<f64>,
+    pub echo_reject_count: u64,
+    pub energy_gate_reject_count: u64,
+    pub aec_available: bool,
+    pub aec_status: String,
+    pub echo_gate_rms: f32,
 }
 
 // ---------------- STT Commands ----------------
@@ -323,18 +339,16 @@ pub fn voice_init_vad(model_path: String) -> Result<(), String> {
 
 #[tauri::command]
 pub fn voice_vad_process_chunk(chunk: Vec<f32>) -> (bool, bool, bool) {
-    let is_speech = if let Ok(mut vad_guard) = VAD_STATE.lock() {
-        if let Some(vad) = vad_guard.as_mut() {
-            let res = vad.process_chunk(&chunk);
-            // Check barge-in automatically
-            BARGE_IN_DETECTOR.process_mic_chunk(&chunk, res.0);
-            return res;
-        }
-        false
+    let vad_result = if let Ok(mut vad_guard) = VAD_STATE.lock() {
+        vad_guard.as_mut().map(|vad| vad.process_chunk(&chunk))
     } else {
-        false
+        None
     };
-    BARGE_IN_DETECTOR.process_mic_chunk(&chunk, is_speech);
+    if let Some(res) = vad_result {
+        BARGE_IN_DETECTOR.process_mic_chunk_with_vad_state(&chunk, Some(res.0));
+        return res;
+    }
+    BARGE_IN_DETECTOR.process_mic_chunk_with_vad_state(&chunk, None);
     (false, false, false)
 }
 
@@ -419,15 +433,11 @@ pub fn voice_tts_is_speaking() -> bool {
 #[tauri::command]
 pub fn voice_barge_in_check(chunk: Vec<f32>) -> Result<bool, String> {
     let vad_speech = if let Ok(mut vad_guard) = VAD_STATE.lock() {
-        if let Some(vad) = vad_guard.as_mut() {
-            vad.process_chunk(&chunk).0
-        } else {
-            false
-        }
+        vad_guard.as_mut().map(|vad| vad.process_chunk(&chunk).0)
     } else {
-        false
+        None
     };
-    Ok(BARGE_IN_DETECTOR.process_mic_chunk(&chunk, vad_speech))
+    Ok(BARGE_IN_DETECTOR.process_mic_chunk_with_vad_state(&chunk, vad_speech))
 }
 
 #[tauri::command]
@@ -438,11 +448,40 @@ pub fn voice_barge_in_set_enabled(enabled: bool) -> Result<(), String> {
 
 #[tauri::command]
 pub fn voice_barge_in_get_stats() -> Result<BargeInStats, String> {
+    let m = BARGE_IN_DETECTOR.get_metrics();
     Ok(BargeInStats {
-        enabled: BARGE_IN_DETECTOR.is_enabled(),
-        is_speaking: AUDIO_PLAYER.is_speaking(),
-        barge_in_count: BARGE_IN_DETECTOR.get_barge_in_count(),
+        enabled: m.enabled,
+        is_speaking: m.is_speaking,
+        barge_in_count: m.barge_in_count,
+        sample_rate_hz: m.sample_rate_hz,
+        last_frame_samples: m.last_frame_samples,
+        speech_frames_threshold: m.speech_frames_threshold,
+        min_confirmation_window_ms: m.min_confirmation_window_ms,
+        last_onset_to_trigger_ms: m.last_onset_to_trigger_ms,
+        min_onset_to_trigger_ms: m.min_onset_to_trigger_ms,
+        max_onset_to_trigger_ms: m.max_onset_to_trigger_ms,
+        last_stop_latency_ms: m.last_stop_latency_ms,
+        min_stop_latency_ms: m.min_stop_latency_ms,
+        max_stop_latency_ms: m.max_stop_latency_ms,
+        avg_stop_latency_ms: m.avg_stop_latency_ms,
+        echo_reject_count: m.echo_reject_count,
+        energy_gate_reject_count: m.energy_gate_reject_count,
+        aec_available: m.aec_available,
+        aec_status: m.aec_status,
+        echo_gate_rms: m.echo_gate_rms,
     })
+}
+
+#[tauri::command]
+pub fn voice_barge_in_configure(speech_frames_threshold: u64, echo_gate_rms: f32) -> Result<(), String> {
+    BARGE_IN_DETECTOR.configure(speech_frames_threshold, echo_gate_rms);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn voice_barge_in_reset_stats() -> Result<(), String> {
+    BARGE_IN_DETECTOR.reset_stats();
+    Ok(())
 }
 
 // ---------------- Voice Cloning Sidecar Commands ----------------

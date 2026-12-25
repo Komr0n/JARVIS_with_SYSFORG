@@ -5,6 +5,7 @@
 import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import type { JarvisState } from '../../lib/jarvis/voice-service';
+import { useSettingsStore } from '../../store/settingsStore';
 
 interface JarvisOrb3DImplProps {
   state: JarvisState;
@@ -165,6 +166,8 @@ function createReactorRingTexture(): THREE.CanvasTexture {
 }
 
 export default function JarvisOrb3DImpl({ state, size = 64, isFollowUp = false }: JarvisOrb3DImplProps) {
+  const fpsCap = useSettingsStore((s) => s.performance.fpsCap);
+  const lowPowerMode = useSettingsStore((s) => s.performance.lowPowerMode || s.performance.reduceMotion);
   const containerRef = useRef<HTMLDivElement>(null);
   const stateRef = useRef(state);
   const isFollowUpRef = useRef(isFollowUp);
@@ -186,7 +189,7 @@ export default function JarvisOrb3DImpl({ state, size = 64, isFollowUp = false }
     // 2. Renderer
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     renderer.setSize(size, size);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, lowPowerMode ? 1 : 1.5));
     container.appendChild(renderer.domElement);
 
     const palette = STATE_PALETTES[stateRef.current] || STATE_PALETTES.idle;
@@ -330,14 +333,18 @@ export default function JarvisOrb3DImpl({ state, size = 64, isFollowUp = false }
 
     // 8. Анимационный цикл
     let animId: number;
+    let lastFrame = -Infinity;
+    const frameInterval = 1000 / (lowPowerMode ? 10 : Math.max(1, Math.min(fpsCap || 30, 60)));
     const clock = new THREE.Clock();
 
     const targetPrimaryColor = new THREE.Color();
     const targetAccentColor = new THREE.Color();
     const targetCoreColor = new THREE.Color();
 
-    const animate = () => {
+    const animate = (time: number) => {
       animId = requestAnimationFrame(animate);
+      if (time - lastFrame < frameInterval) return;
+      lastFrame = time;
 
       const elapsedTime = clock.getElapsedTime();
       const currentState = stateRef.current;
@@ -431,11 +438,20 @@ export default function JarvisOrb3DImpl({ state, size = 64, isFollowUp = false }
       renderer.render(scene, camera);
     };
 
-    animate();
+    const handleVisibility = () => {
+      cancelAnimationFrame(animId);
+      if (!document.hidden) {
+        lastFrame = -Infinity;
+        animId = requestAnimationFrame(animate);
+      }
+    };
+    if (!document.hidden) animId = requestAnimationFrame(animate);
+    document.addEventListener('visibilitychange', handleVisibility);
 
     // 9. Очистка ресурсов Three.js
     return () => {
       cancelAnimationFrame(animId);
+      document.removeEventListener('visibilitychange', handleVisibility);
 
       scene.traverse((obj) => {
         if ((obj as THREE.Mesh).geometry) {
@@ -459,7 +475,7 @@ export default function JarvisOrb3DImpl({ state, size = 64, isFollowUp = false }
         container.removeChild(renderer.domElement);
       }
     };
-  }, [size]);
+  }, [size, fpsCap, lowPowerMode]);
 
   return (
     <div

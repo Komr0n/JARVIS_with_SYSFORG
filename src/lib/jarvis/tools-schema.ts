@@ -1,5 +1,6 @@
 // src/lib/jarvis/tools-schema.ts
 // Схемы инструментов Джарвиса в формате OpenAI function calling
+// Метаданные синхронизированы с src-tauri/src/jarvis/tools/registry.rs (версия контракта 1.0.0)
 
 export interface ToolParameter {
   type: string;
@@ -9,9 +10,31 @@ export interface ToolParameter {
   properties?: Record<string, unknown>;
 }
 
+export type RiskLevel = 'R0' | 'R1' | 'R2' | 'R3' | 'R4';
+export type ToolSource = 'built_in' | 'plugin' | 'mcp';
+export type TrustLevel = 'trusted_internal' | 'untrusted_data';
+
+export const DEFAULT_TOOL_CONTRACT_VERSION = '1.0.0';
+
+export interface ToolCallContract {
+  tool_id: string;
+  arguments: Record<string, unknown>;
+  call_id: string;
+  task_id: string;
+  session_id: string;
+  requested_by: string;
+  contract_version: string;
+}
+
 export interface JarvisTool {
   name: string;
   description: string;
+  contractVersion: string;
+  riskLevel: RiskLevel;
+  category: string;
+  requiredScopes: string[];
+  timeoutMs: number;
+  supportsCancellation: boolean;
   parameters: {
     type: 'object';
     properties: Record<string, ToolParameter>;
@@ -26,6 +49,12 @@ export const JARVIS_TOOLS: JarvisTool[] = [
   {
     name: 'open_app',
     description: 'Открыть мини-программу SysForge в окне',
+    contractVersion: DEFAULT_TOOL_CONTRACT_VERSION,
+    riskLevel: 'R1',
+    category: 'ui',
+    requiredScopes: ['ui:window'],
+    timeoutMs: 5000,
+    supportsCancellation: true,
     safetyLevel: 'safe',
     requiresAudit: false,
     parameters: {
@@ -50,6 +79,12 @@ export const JARVIS_TOOLS: JarvisTool[] = [
   {
     name: 'close_app',
     description: 'Закрыть открытое окно мини-программы SysForge',
+    contractVersion: DEFAULT_TOOL_CONTRACT_VERSION,
+    riskLevel: 'R1',
+    category: 'ui',
+    requiredScopes: ['ui:window'],
+    timeoutMs: 5000,
+    supportsCancellation: true,
     safetyLevel: 'safe',
     requiresAudit: false,
     parameters: {
@@ -63,6 +98,12 @@ export const JARVIS_TOOLS: JarvisTool[] = [
   {
     name: 'close_os_app',
     description: 'Закрыть запущенное приложение Windows по имени процесса (chrome, telegram, calculator и т.д.) — в отличие от close_app, это закрывает саму программу в ОС, а не окно мини-программы SysForge',
+    contractVersion: DEFAULT_TOOL_CONTRACT_VERSION,
+    riskLevel: 'R3',
+    category: 'process',
+    requiredScopes: ['process:terminate'],
+    timeoutMs: 15000,
+    supportsCancellation: true,
     safetyLevel: 'requires_confirmation',
     requiresAudit: true,
     parameters: {
@@ -76,7 +117,13 @@ export const JARVIS_TOOLS: JarvisTool[] = [
   {
     name: 'schedule_close_app',
     description: 'Запланировать закрытие приложения через заданное время',
-    safetyLevel: 'safe',
+    contractVersion: DEFAULT_TOOL_CONTRACT_VERSION,
+    riskLevel: 'R2',
+    category: 'scheduling',
+    requiredScopes: ['process:terminate', 'schedule:write'],
+    timeoutMs: 10000,
+    supportsCancellation: true,
+    safetyLevel: 'requires_confirmation',
     requiresAudit: true,
     parameters: {
       type: 'object',
@@ -90,6 +137,12 @@ export const JARVIS_TOOLS: JarvisTool[] = [
   {
     name: 'set_theme',
     description: 'Изменить цветовую тему интерфейса SysForge',
+    contractVersion: DEFAULT_TOOL_CONTRACT_VERSION,
+    riskLevel: 'R1',
+    category: 'ui',
+    requiredScopes: ['ui:settings'],
+    timeoutMs: 5000,
+    supportsCancellation: true,
     safetyLevel: 'safe',
     requiresAudit: false,
     parameters: {
@@ -107,6 +160,12 @@ export const JARVIS_TOOLS: JarvisTool[] = [
   {
     name: 'set_background',
     description: 'Изменить фоновый эффект SysForge',
+    contractVersion: DEFAULT_TOOL_CONTRACT_VERSION,
+    riskLevel: 'R1',
+    category: 'ui',
+    requiredScopes: ['ui:settings'],
+    timeoutMs: 5000,
+    supportsCancellation: true,
     safetyLevel: 'safe',
     requiresAudit: false,
     parameters: {
@@ -124,6 +183,12 @@ export const JARVIS_TOOLS: JarvisTool[] = [
   {
     name: 'open_url',
     description: 'Открыть URL в браузере по умолчанию',
+    contractVersion: DEFAULT_TOOL_CONTRACT_VERSION,
+    riskLevel: 'R1',
+    category: 'browser',
+    requiredScopes: ['browser:open'],
+    timeoutMs: 5000,
+    supportsCancellation: true,
     safetyLevel: 'safe',
     requiresAudit: false,
     parameters: {
@@ -137,6 +202,12 @@ export const JARVIS_TOOLS: JarvisTool[] = [
   {
     name: 'open_system_app',
     description: 'Запустить системное приложение Windows из доверенного списка (калькулятор, блокнот, проводник, cmd, диспетчер задач, paint, powershell)',
+    contractVersion: DEFAULT_TOOL_CONTRACT_VERSION,
+    riskLevel: 'R1',
+    category: 'process',
+    requiredScopes: ['process:launch_whitelisted'],
+    timeoutMs: 10000,
+    supportsCancellation: true,
     safetyLevel: 'safe',
     requiresAudit: true,
     parameters: {
@@ -157,6 +228,12 @@ export const JARVIS_TOOLS: JarvisTool[] = [
   {
     name: 'discover_app',
     description: 'Найти установленную в Windows программу по имени (например: photoshop, blender, telegram, vlc, discord, steam)',
+    contractVersion: DEFAULT_TOOL_CONTRACT_VERSION,
+    riskLevel: 'R0',
+    category: 'diagnostics',
+    requiredScopes: ['system:read'],
+    timeoutMs: 10000,
+    supportsCancellation: true,
     safetyLevel: 'safe',
     requiresAudit: false,
     parameters: {
@@ -170,7 +247,13 @@ export const JARVIS_TOOLS: JarvisTool[] = [
   {
     name: 'launch_registered_app',
     description: 'Запустить пользовательское зарегистрированное приложение по проверенному пути',
-    safetyLevel: 'safe',
+    contractVersion: DEFAULT_TOOL_CONTRACT_VERSION,
+    riskLevel: 'R2',
+    category: 'process',
+    requiredScopes: ['process:launch_registered'],
+    timeoutMs: 10000,
+    supportsCancellation: true,
+    safetyLevel: 'requires_confirmation',
     requiresAudit: true,
     parameters: {
       type: 'object',
@@ -186,6 +269,12 @@ export const JARVIS_TOOLS: JarvisTool[] = [
   {
     name: 'get_system_status',
     description: 'Получить текущее состояние системы: CPU, RAM, диски',
+    contractVersion: DEFAULT_TOOL_CONTRACT_VERSION,
+    riskLevel: 'R0',
+    category: 'monitoring',
+    requiredScopes: ['system:read'],
+    timeoutMs: 5000,
+    supportsCancellation: true,
     safetyLevel: 'safe',
     requiresAudit: false,
     parameters: {
@@ -196,6 +285,12 @@ export const JARVIS_TOOLS: JarvisTool[] = [
   {
     name: 'get_process_list',
     description: 'Получить список запущенных процессов (топ по CPU)',
+    contractVersion: DEFAULT_TOOL_CONTRACT_VERSION,
+    riskLevel: 'R0',
+    category: 'process',
+    requiredScopes: ['process:read'],
+    timeoutMs: 5000,
+    supportsCancellation: true,
     safetyLevel: 'safe',
     requiresAudit: false,
     parameters: {
@@ -208,6 +303,12 @@ export const JARVIS_TOOLS: JarvisTool[] = [
   {
     name: 'ping_host',
     description: 'Пингануть хост и получить задержку',
+    contractVersion: DEFAULT_TOOL_CONTRACT_VERSION,
+    riskLevel: 'R0',
+    category: 'network',
+    requiredScopes: ['network:diagnose'],
+    timeoutMs: 30000,
+    supportsCancellation: true,
     safetyLevel: 'safe',
     requiresAudit: false,
     parameters: {
@@ -222,6 +323,12 @@ export const JARVIS_TOOLS: JarvisTool[] = [
   {
     name: 'traceroute_host',
     description: 'Трассировка маршрута до хоста',
+    contractVersion: DEFAULT_TOOL_CONTRACT_VERSION,
+    riskLevel: 'R0',
+    category: 'network',
+    requiredScopes: ['network:diagnose'],
+    timeoutMs: 60000,
+    supportsCancellation: true,
     safetyLevel: 'safe',
     requiresAudit: false,
     parameters: {
@@ -238,6 +345,12 @@ export const JARVIS_TOOLS: JarvisTool[] = [
   {
     name: 'kill_process',
     description: 'Завершить процесс по имени или PID (требует подтверждения)',
+    contractVersion: DEFAULT_TOOL_CONTRACT_VERSION,
+    riskLevel: 'R3',
+    category: 'process',
+    requiredScopes: ['process:terminate'],
+    timeoutMs: 15000,
+    supportsCancellation: true,
     safetyLevel: 'requires_confirmation',
     requiresAudit: true,
     parameters: {
@@ -252,6 +365,12 @@ export const JARVIS_TOOLS: JarvisTool[] = [
   {
     name: 'lock_screen',
     description: 'Заблокировать экран Windows (требует подтверждения)',
+    contractVersion: DEFAULT_TOOL_CONTRACT_VERSION,
+    riskLevel: 'R2',
+    category: 'security',
+    requiredScopes: ['system:lock'],
+    timeoutMs: 5000,
+    supportsCancellation: true,
     safetyLevel: 'requires_confirmation',
     requiresAudit: true,
     parameters: {
@@ -264,32 +383,52 @@ export const JARVIS_TOOLS: JarvisTool[] = [
   {
     name: 'jarvis_analyze_disk',
     description: 'Проанализировать использование диска, найти топ-10 самых тяжелых файлов и статистику расширений',
+    contractVersion: DEFAULT_TOOL_CONTRACT_VERSION,
+    riskLevel: 'R0',
+    category: 'filesystem',
+    requiredScopes: ['fs:read'],
+    timeoutMs: 60000,
+    supportsCancellation: true,
     safetyLevel: 'safe',
     requiresAudit: false,
     parameters: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: 'Путь для сканирования (по умолчанию C:\\)' },
+        path: { type: 'string', description: 'Путь для сканирования (в рамках разрешённой области)' },
         depth: { type: 'number', description: 'Глубина сканирования папок (по умолчанию 2)' },
       },
+      required: ['path'],
     },
   },
   {
     name: 'jarvis_find_duplicates',
     description: 'Найти дубликаты файлов с помощью потокового хеширования BLAKE3 (размер -> префикс -> полный хеш)',
+    contractVersion: DEFAULT_TOOL_CONTRACT_VERSION,
+    riskLevel: 'R0',
+    category: 'filesystem',
+    requiredScopes: ['fs:read'],
+    timeoutMs: 120000,
+    supportsCancellation: true,
     safetyLevel: 'safe',
     requiresAudit: false,
     parameters: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: 'Папка для поиска (например, Downloads или Documents)' },
+        path: { type: 'string', description: 'Папка для поиска (в рамках разрешённой области)' },
         min_size_mb: { type: 'number', description: 'Минимальный размер файла в МБ (по умолчанию 5)' },
       },
+      required: ['path'],
     },
   },
   {
     name: 'jarvis_audit_startup',
     description: 'Провести полный аудит элементов автозагрузки Windows (реестр HKCU/HKLM, папки автозагрузки)',
+    contractVersion: DEFAULT_TOOL_CONTRACT_VERSION,
+    riskLevel: 'R0',
+    category: 'diagnostics',
+    requiredScopes: ['system:read'],
+    timeoutMs: 15000,
+    supportsCancellation: true,
     safetyLevel: 'safe',
     requiresAudit: false,
     parameters: {
@@ -300,6 +439,12 @@ export const JARVIS_TOOLS: JarvisTool[] = [
   {
     name: 'jarvis_toggle_startup',
     description: 'Включить или отключить программу из автозагрузки Windows',
+    contractVersion: DEFAULT_TOOL_CONTRACT_VERSION,
+    riskLevel: 'R2',
+    category: 'security',
+    requiredScopes: ['startup:write'],
+    timeoutMs: 15000,
+    supportsCancellation: true,
     safetyLevel: 'requires_confirmation',
     requiresAudit: true,
     parameters: {
@@ -314,6 +459,12 @@ export const JARVIS_TOOLS: JarvisTool[] = [
   {
     name: 'jarvis_optimize_processes',
     description: 'Анализ фоновых процессов, выявление утечек RAM/CPU с превью Explain-Before-Action',
+    contractVersion: DEFAULT_TOOL_CONTRACT_VERSION,
+    riskLevel: 'R0',
+    category: 'process',
+    requiredScopes: ['process:read'],
+    timeoutMs: 60000,
+    supportsCancellation: true,
     safetyLevel: 'safe',
     requiresAudit: true,
     parameters: {
@@ -326,6 +477,12 @@ export const JARVIS_TOOLS: JarvisTool[] = [
   {
     name: 'jarvis_quarantine_process',
     description: 'Безопасное помещение процесса в карантин (IDLE priority, пауза 5с, завершение)',
+    contractVersion: DEFAULT_TOOL_CONTRACT_VERSION,
+    riskLevel: 'R3',
+    category: 'process',
+    requiredScopes: ['process:terminate'],
+    timeoutMs: 60000,
+    supportsCancellation: true,
     safetyLevel: 'requires_confirmation',
     requiresAudit: true,
     parameters: {
@@ -340,6 +497,12 @@ export const JARVIS_TOOLS: JarvisTool[] = [
   {
     name: 'jarvis_recycle_file',
     description: 'Безопасное перемещение файла в Корзину Windows (или безвозвратное удаление с T3-подтверждением)',
+    contractVersion: DEFAULT_TOOL_CONTRACT_VERSION,
+    riskLevel: 'R2',
+    category: 'filesystem',
+    requiredScopes: ['fs:delete'],
+    timeoutMs: 30000,
+    supportsCancellation: true,
     safetyLevel: 'requires_confirmation',
     requiresAudit: true,
     parameters: {
@@ -356,6 +519,12 @@ export const JARVIS_TOOLS: JarvisTool[] = [
   {
     name: 'load_skill',
     description: 'Выполнить сохранённый навык по его ID',
+    contractVersion: DEFAULT_TOOL_CONTRACT_VERSION,
+    riskLevel: 'R1',
+    category: 'skills',
+    requiredScopes: ['skills:execute'],
+    timeoutMs: 60000,
+    supportsCancellation: true,
     safetyLevel: 'safe',
     requiresAudit: false,
     parameters: {
@@ -370,6 +539,12 @@ export const JARVIS_TOOLS: JarvisTool[] = [
   {
     name: 'list_available_skills',
     description: 'Получить список всех доступных сохранённых навыков',
+    contractVersion: DEFAULT_TOOL_CONTRACT_VERSION,
+    riskLevel: 'R0',
+    category: 'skills',
+    requiredScopes: ['skills:read'],
+    timeoutMs: 5000,
+    supportsCancellation: true,
     safetyLevel: 'safe',
     requiresAudit: false,
     parameters: {
@@ -380,6 +555,12 @@ export const JARVIS_TOOLS: JarvisTool[] = [
   {
     name: 'propose_new_skill',
     description: 'Вызывается, когда для запроса пользователя ещё нет навыка. Не выполняет действие — предлагает создать новый навык.',
+    contractVersion: DEFAULT_TOOL_CONTRACT_VERSION,
+    riskLevel: 'R0',
+    category: 'skills',
+    requiredScopes: ['skills:read'],
+    timeoutMs: 5000,
+    supportsCancellation: true,
     safetyLevel: 'safe',
     requiresAudit: false,
     parameters: {

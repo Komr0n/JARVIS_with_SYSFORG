@@ -5,6 +5,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useSettingsStore } from '../../store/settingsStore';
 import { routeCommand, CommandResult } from '../../lib/jarvis/hybrid-router';
+import type { AgentProgress } from '../../lib/jarvis/agent-loop';
 import { getOrchestrator } from '../../lib/jarvis/orchestrator';
 import { getVoiceService, JarvisState } from '../../lib/jarvis/voice-service';
 import { sessionHistory } from '../../lib/jarvis/session-history';
@@ -13,7 +14,9 @@ import { ConfirmationModal } from './ConfirmationModal';
 import { ProviderFallbackModal } from './ProviderFallbackModal';
 import { JarvisSettings } from './JarvisSettings';
 import { SkillCreator } from './SkillCreator';
+import { AgentActivityPanel } from './AgentActivityPanel';
 import { LogEntry } from './JarvisLog';
+import { useAgentStore } from '../../store/agentStore';
 import { Skill, SandboxLevel, computeRequiredSandbox } from '../../lib/jarvis/sandbox';
 import { skillRegistry } from '../../lib/jarvis/skill-registry';
 
@@ -80,6 +83,38 @@ export function JarvisChat({ isOpen, onOpen, onClose, onStateChange, onNewLog }:
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const processingRef = useRef(false);
+  const requestController = useRef<AbortController | null>(null);
+  const [agentProgress, setAgentProgress] = useState<AgentProgress | null>(null);
+  const [streamText, setStreamText] = useState('');
+  const [activityOpen, setActivityOpen] = useState(false);
+  const lastContinuedResponse = useAgentStore((s) => s.lastContinuedResponse);
+  const setLastContinuedResponse = useAgentStore((s) => s.setLastContinuedResponse);
+
+  // Append follow-up responses generated after physical approval resolves.
+  useEffect(() => {
+    if (!lastContinuedResponse) return;
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: `cont-${lastContinuedResponse.timestamp}`,
+        role: 'jarvis',
+        text: lastContinuedResponse.text,
+        time: new Date(lastContinuedResponse.timestamp),
+        matchedVia: 'llm',
+      },
+    ]);
+    setLastContinuedResponse(null);
+  }, [lastContinuedResponse, setLastContinuedResponse]);
+
+  const handleCancelActiveTask = useCallback(() => {
+    requestController.current?.abort();
+    const callId = useAgentStore.getState().cancelActiveTask();
+    if (callId && typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+      import('@tauri-apps/api/core')
+        .then(({ invoke }) => invoke('agent_cancel_execution', { callId }))
+        .catch(() => {});
+    }
+  }, []);
 
   // Синхронизация индекса намерений (builtin + learned + user skills) при запуске
   useEffect(() => {
@@ -172,6 +207,9 @@ export function JarvisChat({ isOpen, onOpen, onClose, onStateChange, onNewLog }:
       return;
     }
     processingRef.current = true;
+    const controller = new AbortController();
+    requestController.current = controller;
+    setStreamText('');
 
     addMessage('user', text);
     onNewLog?.({ id: Date.now().toString(), timestamp: new Date(), type: 'user', text });
@@ -180,6 +218,10 @@ export function JarvisChat({ isOpen, onOpen, onClose, onStateChange, onNewLog }:
     try {
       const result: CommandResult = await routeCommand(text, {
         confidenceThreshold: jarvis.confidenceThreshold,
+        agent: {
+          signal: controller.signal, onProgress: setAgentProgress,
+          onTextDelta: (chunk) => { if (!controller.signal.aborted) setStreamText((prev) => chunk ? prev + chunk : ''); },
+        },
       });
 
       // Проверка на ошибку провайдера
@@ -272,6 +314,9 @@ export function JarvisChat({ isOpen, onOpen, onClose, onStateChange, onNewLog }:
       setTimeout(() => setJarvisState('idle'), 2500);
     } finally {
       processingRef.current = false;
+      if (requestController.current === controller) requestController.current = null;
+      setAgentProgress(null);
+      setStreamText('');
     }
   }, [addMessage, jarvis, onNewLog, setJarvisState]);
 
@@ -465,10 +510,42 @@ export function JarvisChat({ isOpen, onOpen, onClose, onStateChange, onNewLog }:
               JARVIS
             </span>
             <span style={{ color: isFollowUp ? '#00ffff' : 'var(--text-muted)', fontSize: 9.5 }}>
-              {isFollowUp ? 'Жду продолжения…' : STATE_LABELS[jarvisState]}
+              {agentProgress ? `${({
+                created: 'Создано',
+                context_loading: 'Загрузка контекста',
+                planning: 'Планирование',
+                awaiting_model: 'Ожидание модели',
+                tool_validation: 'Проверка инструмента',
+                awaiting_approval: 'Ожидание подтверждения',
+                executing_tool: 'Выполнение запроса',
+                processing_result: 'Обработка результата',
+                delegating: 'Делегирование',
+                waiting: 'Ожидание',
+                completed: 'Завершено',
+                failed: 'Ошибка',
+                cancelled: 'Отменено',
+                timed_out: 'Время истекло',
+              })[agentProgress.stage]} · шаг ${agentProgress.round + 1}`
+                : isFollowUp ? 'Жду продолжения…' : STATE_LABELS[jarvisState]}
             </span>
           </div>
           <div style={{ flex: 1 }} />
+          {agentProgress && <button onClick={handleCancelActiveTask}>Отменить</button>}
+          <button
+            onClick={() => setActivityOpen((v) => !v)}
+            style={{
+              background: activityOpen ? 'rgba(0,212,255,0.16)' : 'transparent',
+              border: activityOpen ? '1px solid rgba(0,212,255,0.4)' : 'none',
+              borderRadius: 4,
+              color: activityOpen ? '#00d4ff' : 'var(--text-muted)',
+              cursor: 'pointer',
+              fontSize: 11,
+              padding: '1px 4px',
+            }}
+            title="Панель плана, инструментов и событий"
+          >
+            ⚡
+          </button>
           <button
             onClick={() => {
               sessionHistory.clear();
@@ -491,6 +568,14 @@ export function JarvisChat({ isOpen, onOpen, onClose, onStateChange, onNewLog }:
             style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: 14 }}
           >✕</button>
         </div>
+
+        {/* Live Agent Orchestration Panel */}
+        {activityOpen && (
+          <AgentActivityPanel
+            onCancelActive={handleCancelActiveTask}
+            onClose={() => setActivityOpen(false)}
+          />
+        )}
 
         {/* Messages */}
         <div style={{ flex: 1, overflowY: 'auto', padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 7 }}>
@@ -565,6 +650,7 @@ export function JarvisChat({ isOpen, onOpen, onClose, onStateChange, onNewLog }:
             </div>
           ))}
 
+          {streamText && <div role="status" style={{ whiteSpace: 'pre-wrap', fontSize: 11 }}>{streamText}</div>}
           {/* Interim transcript & Live audio meter */}
           {jarvisState === 'listening' && (
             <div style={{

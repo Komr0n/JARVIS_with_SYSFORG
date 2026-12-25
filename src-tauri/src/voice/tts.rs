@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use sherpa_rs::tts::{KokoroTts, KokoroTtsConfig, VitsTts, VitsTtsConfig};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -39,6 +40,7 @@ pub struct TtsEngine {
     kokoro_tts: Mutex<Option<KokoroTts>>,
     vits_model_path: Option<PathBuf>,
     kokoro_model_path: Option<PathBuf>,
+    last_used: Option<Instant>,
 }
 
 impl Default for TtsEngine {
@@ -65,6 +67,17 @@ impl TtsEngine {
             kokoro_tts: Mutex::new(None),
             vits_model_path: None,
             kokoro_model_path: None,
+            last_used: None,
+        }
+    }
+
+    pub fn check_idle_unload(&mut self) {
+        if self.last_used.is_some_and(|last| last.elapsed() > Duration::from_secs(300)) {
+            if let Ok(mut vits) = self.vits_tts.lock() { *vits = None; }
+            if let Ok(mut kokoro) = self.kokoro_tts.lock() { *kokoro = None; }
+            self.vits_model_path = None;
+            self.kokoro_model_path = None;
+            self.last_used = None;
         }
     }
 
@@ -119,11 +132,12 @@ impl TtsEngine {
     }
 
     /// Synthesizes text into audio samples and WAV Base64
-    pub fn synthesize(&self, req: &TtsSynthesizeRequest) -> Result<TtsAudioResult, String> {
+    pub fn synthesize(&mut self, req: &TtsSynthesizeRequest) -> Result<TtsAudioResult, String> {
         let text = req.text.trim();
         if text.is_empty() {
             return Err("Cannot synthesize empty text".to_string());
         }
+        self.last_used = Some(Instant::now());
 
         let lang = req.language.clone().unwrap_or_else(|| {
             if text.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c)) {
@@ -255,7 +269,7 @@ mod tests {
 
     #[test]
     fn test_tts_synthetic_fallback_ru_and_en() {
-        let engine = TtsEngine::new();
+        let mut engine = TtsEngine::new();
 
         let req_ru = TtsSynthesizeRequest {
             text: "Привет, сэр! Все системы SysForge работают в штатном режиме.".to_string(),

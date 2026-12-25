@@ -1,0 +1,17 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const ts = require('typescript');
+const source = fs.readFileSync('src/lib/jarvis/memory-markdown.ts', 'utf8');
+const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
+const mod = { exports: {} };
+new Function('exports', 'module', js)(mod.exports, mod);
+const { parseMemoryMarkdown } = mod.exports;
+const archive = '## UserPreferences\n\nЛюблю русский\n\nТеги: язык, речь\nДоступ: LocalOnly\n\n## Projects\n\nSysForge\n\nТеги: код\nДоступ: CloudAllowed';
+const records = parseMemoryMarkdown(archive);
+assert.equal(records.length, 2);
+assert.deepEqual(records[0].tags, ['язык', 'речь']);
+assert.equal(records[1].category, 'projects');
+assert.equal(records[1].access, 'cloud_allowed');
+assert.throws(() => parseMemoryMarkdown(''));
+assert.throws(() => parseMemoryMarkdown('## Unknown\n\nText\n\nТеги: \nДоступ: LocalOnly'));
+console.log('Memory Markdown tests passed');

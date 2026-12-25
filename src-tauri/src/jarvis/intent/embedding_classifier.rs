@@ -127,6 +127,11 @@ fn resolve_fastembed_cache_dir() -> Option<std::path::PathBuf> {
 
 /// Initialize FastEmbed ONNX model with MultilingualE5Small
 pub fn get_or_init_model() -> Option<&'static Mutex<TextEmbedding>> {
+    // The multilingual encoder is large. Use the lightweight matcher unless
+    // neural intent matching was explicitly requested at process startup.
+    if std::env::var("SYSFORGE_NEURAL_INTENTS").as_deref() != Ok("1") {
+        return None;
+    }
     MODEL.get_or_try_init(|| {
         let mut opts = TextInitOptions::new(EmbeddingModel::MultilingualE5Small)
             .with_show_download_progress(true);

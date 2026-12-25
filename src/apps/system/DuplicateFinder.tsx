@@ -61,9 +61,18 @@ export default function DuplicateFinder() {
       try {
         const { open } = await import('@tauri-apps/plugin-dialog');
         const selected = await open({ directory: true });
-        if (selected && typeof selected === 'string') await scan(selected);
-      } catch {
-        await scan('C:\\Users');
+        if (selected && typeof selected === 'string') {
+          const { invoke } = await import('@tauri-apps/api/core');
+          await invoke('agent_grant_fs_scope', {
+            path: selected,
+            permissions: ['read'],
+            recursive: true,
+            label: `DuplicateFinder: ${selected}`,
+          });
+          await scan(selected);
+        }
+      } catch (e) {
+        setError((e as Error).message);
       }
     } else {
       await scan('C:\\Users');
@@ -87,28 +96,58 @@ export default function DuplicateFinder() {
 
   const deleteSelected = async () => {
     setDeleting(true);
+    setError(null);
     let count = 0;
+    const deletedOk = new Set<string>();
     try {
       if (isTauri) {
-        const { remove } = await import('@tauri-apps/plugin-fs');
-        for (const path of selectedPaths) {
-          try {
-            await remove(path);
-            count++;
-          } catch {
-            // Continue on individual failures
+        const { invoke } = await import('@tauri-apps/api/core');
+        if (!rootPath) {
+          setError('Сначала выберите папку для сканирования.');
+          return;
+        }
+        // Grant explicit Delete scope only for the user-selected folder and revoke it immediately after.
+        const grant = await invoke<{ id: string }>('agent_grant_fs_scope', {
+          path: rootPath,
+          permissions: ['delete'],
+          recursive: true,
+          label: `DuplicateFinder delete: ${rootPath}`,
+        });
+        try {
+          for (const path of selectedPaths) {
+            try {
+              const res = await invoke<{ status: string; message?: string; reason?: string }>('agent_recycle_file', {
+                path,
+                permanent: false,
+              });
+              if (res.status === 'success') {
+                count++;
+                deletedOk.add(path);
+              } else if (res.status === 'confirmation_required') {
+                setError(res.message || 'Для удаления требуется подтверждение в окне безопасности.');
+                break;
+              } else if (res.reason) {
+                setError(res.reason);
+              }
+            } catch (e) {
+              setError((e as Error).message);
+            }
           }
+        } finally {
+          await invoke('agent_revoke_fs_scope', { scopeId: grant.id }).catch(() => {});
         }
       } else {
         count = selectedPaths.size;
+        selectedPaths.forEach((p) => deletedOk.add(p));
       }
       setDeletedCount(count);
-      // Remove deleted paths from groups
-      setGroups((prev) =>
-        prev
-          .map((g) => ({ ...g, paths: g.paths.filter((p) => !selectedPaths.has(p)) }))
-          .filter((g) => g.paths.length > 1)
-      );
+      if (deletedOk.size > 0) {
+        setGroups((prev) =>
+          prev
+            .map((g) => ({ ...g, paths: g.paths.filter((p) => !deletedOk.has(p)) }))
+            .filter((g) => g.paths.length > 1)
+        );
+      }
       setSelectedPaths(new Set());
       setConfirmDelete(false);
     } finally {

@@ -1,5 +1,11 @@
-pub mod intent;
 pub mod brain;
+pub mod integrations;
+pub mod intent;
+pub mod long_term_memory;
 pub mod agent;
+pub mod agents;
 pub mod platform;
+pub mod plugins;
+pub mod tasks;
 pub mod teacher;
+pub mod tools;

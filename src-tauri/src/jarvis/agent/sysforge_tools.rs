@@ -41,7 +41,86 @@ pub struct DiskAnalysisResult {
     pub extension_breakdown: Vec<ExtensionSummary>,
 }
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub fn analyze_disk_scoped(
+    scope: &super::fs_scope::FsScopeManager,
+    target_path: &str,
+    max_depth: usize,
+) -> Result<DiskAnalysisResult, String> {
+    analyze_disk_scoped_cancellable(scope, target_path, max_depth, None)
+}
+
+pub fn analyze_disk_scoped_cancellable(
+    scope: &super::fs_scope::FsScopeManager,
+    target_path: &str,
+    max_depth: usize,
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<DiskAnalysisResult, String> {
+    let canonical = scope.validate_path(target_path, super::fs_scope::FsPermission::Read, true)?;
+    let verified = scope.recheck_before_operation(
+        target_path,
+        &canonical,
+        super::fs_scope::FsPermission::Read,
+        true,
+    )?;
+    analyze_disk_inner(&verified.to_string_lossy(), max_depth, cancel_flag)
+}
+
+pub fn find_duplicates_scoped(
+    scope: &super::fs_scope::FsScopeManager,
+    root_path: &str,
+    min_size_mb: u64,
+) -> Result<DuplicateScanResult, String> {
+    find_duplicates_scoped_cancellable(scope, root_path, min_size_mb, None)
+}
+
+pub fn find_duplicates_scoped_cancellable(
+    scope: &super::fs_scope::FsScopeManager,
+    root_path: &str,
+    min_size_mb: u64,
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<DuplicateScanResult, String> {
+    let canonical = scope.validate_path(root_path, super::fs_scope::FsPermission::Read, true)?;
+    let verified = scope.recheck_before_operation(
+        root_path,
+        &canonical,
+        super::fs_scope::FsPermission::Read,
+        true,
+    )?;
+    find_duplicates_inner(&verified.to_string_lossy(), min_size_mb, cancel_flag)
+}
+
+pub fn recycle_or_delete_file_scoped(
+    scope: &super::fs_scope::FsScopeManager,
+    path_str: &str,
+    permanent: bool,
+) -> Result<String, String> {
+    let canonical = scope.validate_path(path_str, super::fs_scope::FsPermission::Delete, true)?;
+    let raw = Path::new(path_str);
+    if let Ok(meta) = std::fs::symlink_metadata(raw) {
+        if meta.file_type().is_symlink() {
+            return Err("FS_SCOPE_SYMLINK_ESCAPE: удаление символических ссылок запрещено без явного разрешения цели".into());
+        }
+    }
+    let verified = scope.recheck_before_operation(
+        path_str,
+        &canonical,
+        super::fs_scope::FsPermission::Delete,
+        true,
+    )?;
+    recycle_or_delete_file(&verified.to_string_lossy(), permanent)
+}
+
 pub fn analyze_disk(target_path: &str, max_depth: usize) -> Result<DiskAnalysisResult, String> {
+    analyze_disk_inner(target_path, max_depth, None)
+}
+
+fn analyze_disk_inner(
+    target_path: &str,
+    max_depth: usize,
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<DiskAnalysisResult, String> {
     let root = Path::new(target_path);
     if !root.exists() {
         return Err(format!("Путь не существует: {}", target_path));
@@ -59,6 +138,9 @@ pub fn analyze_disk(target_path: &str, max_depth: usize) -> Result<DiskAnalysisR
         .filter_map(|e| e.ok());
 
     for entry in walker {
+        if cancel_flag.map(|f| f.load(Ordering::Relaxed)).unwrap_or(false) {
+            return Err("CANCELLED: анализ диска отменён".into());
+        }
         let path = entry.path();
         if let Ok(meta) = entry.metadata() {
             let is_dir = meta.is_dir();
@@ -167,6 +249,14 @@ fn hash_file_full(path: &Path) -> Option<String> {
 }
 
 pub fn find_duplicates(root_path: &str, min_size_mb: u64) -> Result<DuplicateScanResult, String> {
+    find_duplicates_inner(root_path, min_size_mb, None)
+}
+
+fn find_duplicates_inner(
+    root_path: &str,
+    min_size_mb: u64,
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<DuplicateScanResult, String> {
     let root = Path::new(root_path);
     if !root.exists() {
         return Err(format!("Путь не существует: {}", root_path));
@@ -177,6 +267,9 @@ pub fn find_duplicates(root_path: &str, min_size_mb: u64) -> Result<DuplicateSca
     // Phase 1: Group by file size
     let mut by_size: HashMap<u64, Vec<PathBuf>> = HashMap::new();
     for entry in WalkDir::new(root).into_iter().filter_map(|e| e.ok()) {
+        if cancel_flag.map(|f| f.load(Ordering::Relaxed)).unwrap_or(false) {
+            return Err("CANCELLED: поиск дубликатов отменён".into());
+        }
         if let Ok(meta) = entry.metadata() {
             if meta.is_file() && meta.len() >= min_bytes && meta.len() > 0 {
                 by_size.entry(meta.len()).or_default().push(entry.into_path());
@@ -189,9 +282,15 @@ pub fn find_duplicates(root_path: &str, min_size_mb: u64) -> Result<DuplicateSca
     let mut total_duplicates_count: usize = 0;
 
     for (size, paths) in by_size.into_iter().filter(|(_, p)| p.len() > 1) {
+        if cancel_flag.map(|f| f.load(Ordering::Relaxed)).unwrap_or(false) {
+            return Err("CANCELLED: поиск дубликатов отменён".into());
+        }
         // Phase 2: Prefix hash (first 4 KB)
         let mut by_prefix: HashMap<String, Vec<PathBuf>> = HashMap::new();
         for p in paths {
+            if cancel_flag.map(|f| f.load(Ordering::Relaxed)).unwrap_or(false) {
+                return Err("CANCELLED: поиск дубликатов отменён".into());
+            }
             if let Some(h) = hash_file_prefix(&p, 4096) {
                 by_prefix.entry(h).or_default().push(p);
             }
@@ -201,6 +300,9 @@ pub fn find_duplicates(root_path: &str, min_size_mb: u64) -> Result<DuplicateSca
         for (_, prefix_paths) in by_prefix.into_iter().filter(|(_, p)| p.len() > 1) {
             let mut by_full: HashMap<String, Vec<PathBuf>> = HashMap::new();
             for p in prefix_paths {
+                if cancel_flag.map(|f| f.load(Ordering::Relaxed)).unwrap_or(false) {
+                    return Err("CANCELLED: поиск дубликатов отменён".into());
+                }
                 if let Some(h) = hash_file_full(&p) {
                     by_full.entry(h).or_default().push(p);
                 }
@@ -665,5 +767,18 @@ mod tests {
         let temp = std::env::temp_dir();
         let res = find_duplicates(&temp.to_string_lossy(), 100); // 100 MB filter for speed
         assert!(res.is_ok());
+    }
+
+    #[test]
+    fn test_cooperative_cancellation_stops_disk_and_duplicate_scans() {
+        let temp = std::env::temp_dir();
+        let mgr = super::super::fs_scope::FsScopeManager::new();
+        mgr.grant_scope(&temp.to_string_lossy(), vec![super::super::fs_scope::FsPermission::Read], true, None)
+            .unwrap();
+        let cancelled = AtomicBool::new(true);
+        let disk_err = analyze_disk_scoped_cancellable(&mgr, &temp.to_string_lossy(), 2, Some(&cancelled)).unwrap_err();
+        assert!(disk_err.contains("CANCELLED"));
+        let dup_err = find_duplicates_scoped_cancellable(&mgr, &temp.to_string_lossy(), 1, Some(&cancelled)).unwrap_err();
+        assert!(dup_err.contains("CANCELLED"));
     }
 }

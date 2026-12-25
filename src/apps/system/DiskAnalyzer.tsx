@@ -133,12 +133,18 @@ export default function DiskAnalyzer() {
         const { open } = await import('@tauri-apps/plugin-dialog');
         const selected = await open({ directory: true });
         if (selected && typeof selected === 'string') {
+          const { invoke } = await import('@tauri-apps/api/core');
+          await invoke('agent_grant_fs_scope', {
+            path: selected,
+            permissions: ['read'],
+            recursive: true,
+            label: `DiskAnalyzer: ${selected}`,
+          });
           setBreadcrumb([{ name: selected.split(/[/\\]/).pop() || selected, path: selected }]);
           await scan(selected);
         }
-      } catch {
-        await scan('C:\\');
-        setBreadcrumb([{ name: 'C:\\', path: 'C:\\' }]);
+      } catch (e) {
+        setError((e as Error).message);
       }
     } else {
       setBreadcrumb([{ name: 'C:\\', path: 'C:\\' }]);

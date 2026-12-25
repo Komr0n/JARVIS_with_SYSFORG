@@ -134,6 +134,7 @@ export default function ThemeManager() {
     Object.entries(vars).forEach(([key, value]) => {
       root.style.setProperty(key, value);
     });
+    root.style.colorScheme = theme === 'light' ? 'light' : 'dark';
   }, [theme]);
 
   return null;

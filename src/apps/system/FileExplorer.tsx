@@ -214,10 +214,17 @@ export default function FileExplorer() {
         const { open } = await import('@tauri-apps/plugin-dialog');
         const selected = await open({ directory: true });
         if (selected && typeof selected === 'string') {
+          const { invoke } = await import('@tauri-apps/api/core');
+          await invoke('agent_grant_fs_scope', {
+            path: selected,
+            permissions: ['read'],
+            recursive: true,
+            label: `FileExplorer: ${selected}`,
+          });
           setRootPath(selected);
         }
-      } catch {
-        setRootPath('C:\\');
+      } catch (e) {
+        setError((e as Error).message);
       }
     } else {
       setRootPath('C:\\');
@@ -513,7 +520,21 @@ export default function FileExplorer() {
           {['C:\\', 'D:\\', 'E:\\'].map((drive) => (
             <button
               key={drive}
-              onClick={() => {
+              onClick={async () => {
+                if (isTauri) {
+                  try {
+                    const { invoke } = await import('@tauri-apps/api/core');
+                    await invoke('agent_grant_fs_scope', {
+                      path: drive,
+                      permissions: ['read'],
+                      recursive: true,
+                      label: `FileExplorer drive: ${drive}`,
+                    });
+                  } catch (e) {
+                    setError((e as Error).message);
+                    return;
+                  }
+                }
                 setRootPath(drive);
                 if (query) {
                   if (activeTab === 'filename') void doNameSearch(query, extFilter, drive);

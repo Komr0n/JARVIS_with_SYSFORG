@@ -1,6 +1,6 @@
 {
   "identifier": "default",
-  "description": "Default capabilities for SysForge",
+  "description": "Default least-privilege capabilities for SysForge",
   "windows": ["main"],
   "permissions": [
     "core:default",
@@ -16,11 +16,7 @@
     {
       "identifier": "fs:scope",
       "allow": [
-        { "path": "$APPDATA/sysforge/**" },
-        { "path": "$HOME/**" },
-        { "path": "$DESKTOP/**" },
-        { "path": "$DOCUMENT/**" },
-        { "path": "$DOWNLOAD/**" }
+        { "path": "$APPDATA/sysforge/**" }
       ]
     }
   ]

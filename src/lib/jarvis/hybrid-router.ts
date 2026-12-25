@@ -9,6 +9,10 @@ import { sessionHistory } from './session-history';
 import { findTool } from './tools-schema';
 import { fuzzyMatch } from './fuzzy-matcher';
 import { extractSlotsForSkill } from './slot-extractor';
+import { runAgentLoop, resumeAgentLoopAfterApproval, AgentOptions, checkAgentDeadline } from './agent-loop';
+import { useAgentStore } from '../../store/agentStore';
+import { localGreeting } from './greetings';
+import { runTextAssignments } from './text-delegation';
 
 const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -126,9 +130,29 @@ export async function routeCommand(
     userConfirmedDestructive?: boolean;
     pendingToolName?: string;
     pendingToolArgs?: Record<string, unknown>;
+    agent?: AgentOptions;
   } = {}
 ): Promise<CommandResult> {
   const threshold = Math.max(0.82, opts.confidenceThreshold ?? 0.88);
+  const deadline = opts.agent?.deadline ?? Date.now() + 180_000;
+  const timeout = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
+  const taskId = globalThis.crypto?.randomUUID?.() || `task-${Date.now()}`;
+  const sessionId = 'default-session';
+  const agentStore = useAgentStore.getState();
+  agentStore.startTask(taskId, sessionId, text);
+
+  const userOnProgress = opts.agent?.onProgress;
+  const agent: AgentOptions = {
+    ...opts.agent,
+    deadline,
+    signal: opts.agent?.signal ? AbortSignal.any([opts.agent.signal, timeout]) : timeout,
+    onProgress: (progress) => {
+      useAgentStore.getState().updateTaskStage(progress.stage, progress.round);
+      userOnProgress?.(progress);
+    },
+  };
+  checkAgentDeadline(agent, 0);
+  agent.onProgress?.({ stage: 'context_loading', round: 0 });
 
   // Сохраняем сообщение пользователя в историю
   sessionHistory.addUser(text);
@@ -137,6 +161,35 @@ export async function routeCommand(
   const trimmedRaw = text.trim();
   if (/^[\[(]\s*(му|апло|смех|тиш|вздох|шум|music|applause|laughter|silence|noise|blank)/i.test(trimmedRaw) || trimmedRaw.includes('<|')) {
     return { response: '', toolResults: [], matchedVia: 'direct' };
+  }
+
+  const greeting = localGreeting(text);
+  if (greeting) {
+    sessionHistory.addAssistant(greeting);
+    return { response: greeting, toolResults: [], matchedVia: 'direct' };
+  }
+
+  const delegation = /^(?:делегируй|сравни выводы исследователя и разработчика)\s*[:—-]\s*(.+)$/is.exec(text.trim());
+  if (delegation) {
+    agent.onProgress?.({ stage: 'delegating', round: 0 });
+    const orchestrator = getOrchestrator();
+    const reports = await runTextAssignments(
+      [{ role: 'researcher', goal: delegation[1] }, { role: 'developer', goal: delegation[1] }],
+      '', (prompt, history, signal) => orchestrator.processCommand(prompt, history, signal),
+      agent.signal ?? new AbortController().signal,
+    );
+    checkAgentDeadline(agent, 0);
+    let response = reports.map((r) => `${r.role === 'researcher' ? 'Исследователь' : 'Разработчик'} (${r.status})\n${r.summary}`).join('\n\n');
+    if (reports.length === 2 && reports.every((r) => r.status === 'completed')) {
+      agent.onProgress?.({ stage: 'processing_result', round: 1 });
+      const synthesis = await runTextAssignments([{ role: 'coordinator', goal: 'Сопоставь выводы, укажи противоречия и дай общий итог.' }],
+        response, (prompt, history, signal) => orchestrator.processCommand(prompt, history, signal), agent.signal!);
+      if (synthesis[0]?.status === 'completed') response += `\n\nИтог координатора\n${synthesis[0].summary}`;
+    }
+    checkAgentDeadline(agent, 1);
+    agent.onProgress?.({ stage: 'completed', round: 0 });
+    sessionHistory.addAssistant(response);
+    return { response, toolResults: [], matchedVia: 'llm' };
   }
 
   // ─── 0. Conversational Bypass (Приветствия, анекдоты, смоллток, жалобы, вопросы) ──────────────
@@ -156,7 +209,9 @@ export async function routeCommand(
     const orchestrator = getOrchestrator();
     try {
       const history = sessionHistory.toOpenAIMessages().slice(0, -1);
-      const llmResult = await orchestrator.processCommand(text, history);
+      agent.onProgress?.({ stage: 'awaiting_model', round: 0 });
+      const llmResult = await orchestrator.processCommand(text, history, agent.signal, agent.onTextDelta);
+      checkAgentDeadline(agent, 0);
       sessionHistory.addAssistant(llmResult.response);
       return {
         response: llmResult.response,
@@ -165,19 +220,7 @@ export async function routeCommand(
         providerUsed: llmResult.providerUsed,
       };
     } catch (error) {
-      let fallbackResp = 'Здравствуйте, сэр! Все системы SysForge работают в штатном режиме. Чем могу помочь?';
-      if (/анекдот/i.test(text)) {
-        fallbackResp = 'Программист ставит на тумбочку два стакана: один с водой — на случай если захочет пить, а второй пустой — на случай если не захочет.';
-      } else if (/истори/i.test(text)) {
-        fallbackResp = 'Сегодня отличный день для продуктивной работы и покорения новых вершин, сэр.';
-      } else if (isComplaint) {
-        fallbackResp = 'Понимаю, сэр. Попробуйте повторить команду. Если проблема сохранится, проверьте настройки в ⚙️.';
-      } else if (isPhantomCommand) {
-        fallbackResp = 'Эта функция пока недоступна, сэр. Чем ещё могу помочь?';
-      }
-      if (error instanceof Error) {
-        fallbackResp += `\n${error.message}`;
-      }
+      const fallbackResp = `Не удалось получить ответ модели. ${error instanceof Error ? error.message : String(error)}`;
       sessionHistory.addAssistant(fallbackResp);
       return { response: fallbackResp, toolResults: [], matchedVia: 'llm' };
     }
@@ -363,9 +406,38 @@ export async function routeCommand(
   // ─── 5. LLM fallback ───────────────────────────────────────────────────
   const orchestrator = getOrchestrator();
   let llmResult;
+  let previousResults: ToolResult[] = [];
   try {
     const history = sessionHistory.toOpenAIMessages().slice(0, -1);
-    llmResult = await orchestrator.processCommand(text, history);
+    agent.onProgress?.({ stage: 'awaiting_model', round: 0 });
+    llmResult = await orchestrator.processCommand(text, history, agent.signal);
+    checkAgentDeadline(agent, 0);
+    const loop = await runAgentLoop(
+      llmResult, history,
+      (context) => orchestrator.processCommand(text, context, agent.signal),
+      (action) => executeTool({
+        ...action,
+        userConfirmedDestructive: false,
+        matchedVia: 'llm',
+        requestedBy: 'agent',
+      }),
+      3, agent,
+    );
+    previousResults = loop.results;
+    if (loop.status === 'awaiting_approval') {
+      if (loop.continuation) {
+        useAgentStore.getState().setPendingContinuation(loop.continuation);
+      }
+      const response = loop.response || 'Требуется подтверждение пользователя.';
+      sessionHistory.addAssistant(response, loop.results.map(r => r.source || 'tool'));
+      return { response, toolResults: loop.results, matchedVia: 'llm', providerUsed: loop.providerUsed };
+    }
+    if (loop.results.length && !loop.remainingActions.length) {
+      const response = loop.response || loop.results.map(r => r.message).filter(Boolean).join('\n');
+      sessionHistory.addAssistant(response, llmResult.actions.map(a => a.toolName));
+      return { response, toolResults: loop.results, matchedVia: 'llm', providerUsed: loop.providerUsed };
+    }
+    llmResult = { ...llmResult, response: loop.response, actions: loop.remainingActions };
   } catch (e) {
     const errorMsg = (e as Error).message;
     sessionHistory.addAssistant(errorMsg);
@@ -376,13 +448,15 @@ export async function routeCommand(
     };
   }
 
-  const toolResults: ToolResult[] = [];
+  const toolResults: ToolResult[] = [...previousResults];
   let pendingConfirmation: CommandResult['pendingConfirmation'];
   const executedTools: string[] = [];
   const executedActions: Array<{ toolName: string; args: Record<string, unknown> }> = [];
   let learnedNewPhrase = false;
 
   for (const action of llmResult.actions) {
+    checkAgentDeadline(agent, 0);
+    agent.onProgress?.({ stage: 'executing_tool', round: 0 });
     const result = await executeTool({
       toolName: action.toolName,
       args: action.args,
@@ -420,6 +494,7 @@ export async function routeCommand(
   const finalResponse = [llmResult.response, toolMessages].filter(Boolean).join('\n');
 
   sessionHistory.addAssistant(finalResponse || 'Понял.', executedTools);
+  agent.onProgress?.({ stage: 'completed', round: 0 });
 
   return {
     response: finalResponse || 'Понял.',
@@ -431,4 +506,50 @@ export async function routeCommand(
     pendingConfirmation,
     providerUsed: llmResult.providerUsed,
   };
+}
+
+/**
+ * Continue a multi-step agent loop after a physical approval resolves in PhysicalConfirmationModal.
+ */
+export async function continueAfterApproval(approvedResult: ToolResult): Promise<void> {
+  const store = useAgentStore.getState();
+  const continuation = store.pendingContinuation;
+  if (!continuation) return;
+  store.setPendingContinuation(null);
+
+  const taskId = store.activeTask?.taskId || `task-${Date.now()}`;
+  const orchestrator = getOrchestrator();
+  const prompt = store.activeTask?.prompt || '';
+
+  try {
+    const resumed = await resumeAgentLoopAfterApproval(
+      continuation,
+      approvedResult,
+      (context) => orchestrator.processCommand(prompt, context),
+      (action) => executeTool({ ...action, userConfirmedDestructive: false, matchedVia: 'llm', requestedBy: 'agent' }),
+      3,
+      {
+        onProgress: (p) => useAgentStore.getState().updateTaskStage(p.stage, p.round),
+      },
+    );
+    const reply = resumed.response || approvedResult.message || 'Выполнено.';
+    sessionHistory.addAssistant(reply, [continuation.pendingAction.toolName]);
+    useAgentStore.getState().setLastContinuedResponse({
+      taskId,
+      text: reply,
+      timestamp: Date.now(),
+    });
+    if (resumed.status === 'awaiting_approval' && resumed.continuation) {
+      useAgentStore.getState().setPendingContinuation(resumed.continuation);
+    }
+  } catch (e) {
+    const errText = `Ошибка продолжения задачи после подтверждения: ${(e as Error).message}`;
+    sessionHistory.addAssistant(errText);
+    useAgentStore.getState().updateTaskStage('failed', continuation.round, errText);
+    useAgentStore.getState().setLastContinuedResponse({
+      taskId,
+      text: errText,
+      timestamp: Date.now(),
+    });
+  }
 }

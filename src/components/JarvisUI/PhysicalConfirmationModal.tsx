@@ -1,13 +1,39 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { useConfirmationStore } from '../../store/confirmationStore';
 
+function extractTargetResource(args: Record<string, unknown> | undefined): string | null {
+  if (!args) return null;
+  for (const key of ['path', 'exePath', 'item_id', 'pid', 'appName', 'url', 'target']) {
+    const val = args[key];
+    if (val !== undefined && val !== null && String(val).trim() !== '') {
+      return `${key}: ${String(val)}`;
+    }
+  }
+  return null;
+}
+
 export const PhysicalConfirmationModal: React.FC = () => {
-  const { pending, confirmAction, cancelAction } = useConfirmationStore();
+  const { pending, lastError, confirmAction, cancelAction } = useConfirmationStore();
+  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
+
+  useEffect(() => {
+    if (!pending?.expiresAtUnixSecs) return;
+    setNowSec(Math.floor(Date.now() / 1000));
+    const timer = window.setInterval(() => {
+      setNowSec(Math.floor(Date.now() / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [pending?.token, pending?.expiresAtUnixSecs]);
 
   if (!pending) return null;
 
   const isT3 = pending.tier === 'T3';
   const isStep2 = isT3 && pending.firstConfirmed;
+  const remainingSecs = pending.expiresAtUnixSecs
+    ? Math.max(0, pending.expiresAtUnixSecs - nowSec)
+    : null;
+  const isExpired = remainingSecs !== null && remainingSecs <= 0;
+  const resource = extractTargetResource(pending.args);
 
   return (
     <div
@@ -30,7 +56,7 @@ export const PhysicalConfirmationModal: React.FC = () => {
           boxShadow: isT3 ? '0 0 35px rgba(239, 68, 68, 0.45)' : '0 0 35px rgba(245, 158, 11, 0.35)',
           borderRadius: 10,
           padding: 24,
-          maxWidth: 520,
+          maxWidth: 540,
           width: '90%',
           color: '#e6edf3',
         }}
@@ -38,7 +64,7 @@ export const PhysicalConfirmationModal: React.FC = () => {
         {/* Header */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
           <span style={{ fontSize: 24 }}>{isT3 ? '🚨' : '🛡️'}</span>
-          <div>
+          <div style={{ flex: 1 }}>
             <div
               style={{
                 fontSize: 14,
@@ -57,6 +83,21 @@ export const PhysicalConfirmationModal: React.FC = () => {
               Физическая верификация безопасности Jarvis
             </div>
           </div>
+          {remainingSecs !== null && (
+            <div
+              style={{
+                fontSize: 11,
+                fontWeight: 700,
+                padding: '3px 8px',
+                borderRadius: 5,
+                background: isExpired ? 'rgba(239,68,68,0.2)' : 'rgba(255,255,255,0.06)',
+                color: isExpired ? '#f87171' : remainingSecs <= 15 ? '#fbbf24' : '#7ee787',
+                border: `1px solid ${isExpired ? 'rgba(239,68,68,0.4)' : 'rgba(255,255,255,0.1)'}`,
+              }}
+            >
+              {isExpired ? 'ИСТЁК' : `${remainingSecs}с`}
+            </div>
+          )}
         </div>
 
         {/* Warning alert about voice forgery prevention */}
@@ -101,7 +142,7 @@ export const PhysicalConfirmationModal: React.FC = () => {
             <div style={{ background: '#161b22', padding: '8px 10px', borderRadius: 6, border: '1px solid #30363d' }}>
               <span style={{ color: '#8b949e', fontSize: 10 }}>МЕХАНИЗМ ЗАЩИТЫ:</span>
               <div style={{ fontWeight: 600, color: '#38bdf8', marginTop: 2 }}>
-                {pending.action.includes('recycle') || (pending.action.includes('delete') && !pending.args?.permanent)
+                {pending.action.includes('recycle') && !pending.args?.permanent
                   ? 'Корзина Windows (обратимо)'
                   : pending.action.includes('quarantine')
                   ? 'Карантин IDLE + 5с пауза'
@@ -110,7 +151,14 @@ export const PhysicalConfirmationModal: React.FC = () => {
             </div>
           </div>
 
-          <div style={{ fontSize: 12, color: '#8b949e', marginBottom: 4 }}>Что будет выполнено:</div>
+          <div style={{ fontSize: 12, color: '#8b949e', marginBottom: 4 }}>
+            Инструмент: <strong style={{ color: '#e6edf3' }}>{pending.action}</strong>
+          </div>
+          {resource && (
+            <div style={{ fontSize: 12, color: '#fbbf24', marginBottom: 6, wordBreak: 'break-all' }}>
+              Ресурс: <strong>{resource}</strong>
+            </div>
+          )}
           <div style={{ fontSize: 13, fontWeight: 600, color: '#ffffff', lineHeight: 1.4 }}>
             {pending.description || pending.action}
           </div>
@@ -136,6 +184,12 @@ export const PhysicalConfirmationModal: React.FC = () => {
           )}
         </div>
 
+        {lastError && (
+          <div style={{ fontSize: 11, color: '#f87171', marginBottom: 12 }}>
+            Ошибка: {lastError}
+          </div>
+        )}
+
         {/* Actions buttons */}
         <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', marginTop: 20 }}>
           <button
@@ -155,19 +209,20 @@ export const PhysicalConfirmationModal: React.FC = () => {
           </button>
           <button
             onClick={() => confirmAction()}
+            disabled={isExpired}
             style={{
               padding: '8px 20px',
               borderRadius: 6,
-              background: isT3 ? '#dc2626' : '#d97706',
+              background: isExpired ? '#30363d' : isT3 ? '#dc2626' : '#d97706',
               border: 'none',
-              color: '#ffffff',
-              cursor: 'pointer',
+              color: isExpired ? '#8b949e' : '#ffffff',
+              cursor: isExpired ? 'not-allowed' : 'pointer',
               fontSize: 12,
               fontWeight: 700,
               boxShadow: '0 2px 8px rgba(0,0,0,0.5)',
             }}
           >
-            {isStep2 ? '⚠️ Окончательно подтвердить (клик)' : '✅ Подтвердить кликом'}
+            {isExpired ? 'Срок токена истёк' : isStep2 ? '⚠️ Окончательно подтвердить (клик)' : '✅ Подтвердить кликом'}
           </button>
         </div>
       </div>

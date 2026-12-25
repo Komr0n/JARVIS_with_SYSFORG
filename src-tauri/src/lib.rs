@@ -3,7 +3,9 @@ pub mod voice;
 
 use voice::{
     voice_barge_in_check,
+    voice_barge_in_configure,
     voice_barge_in_get_stats,
+    voice_barge_in_reset_stats,
     voice_barge_in_set_enabled,
     voice_check_availability,
     voice_clean_transcript,
@@ -43,12 +45,57 @@ use jarvis::brain::{
     brain_check_online,
 };
 
+use jarvis::integrations::{
+    integrations_list,
+    integrations_register,
+    integrations_set_enabled,
+    integrations_set_secret,
+    integrations_revoke,
+    integrations_discover_mcp_tools,
+    integrations_approve_mcp_tool,
+};
+
+use jarvis::tasks::{
+    tasks_list,
+    tasks_create,
+    tasks_pause,
+    tasks_resume,
+    tasks_cancel,
+    tasks_run_now,
+    tasks_revoke_scopes,
+    tasks_recover,
+};
+
+use jarvis::plugins::{
+    plugins_list,
+    plugins_preview_install,
+    plugins_install,
+    plugins_set_enabled,
+    plugins_update,
+    plugins_uninstall,
+};
+
+use jarvis::agents::{
+    agents_list_roles,
+    agents_delegate_task,
+    agents_cancel_task,
+    agents_check_conflicts,
+};
+
+use jarvis::tools::{tools_list, tools_get, tools_validate};
+
 use jarvis::agent::{
     agent_execute_action,
+    agent_execute_tool_call,
+    agent_cancel_execution,
     agent_confirm_action,
     agent_cancel_action,
+    agent_grant_fs_scope,
+    agent_revoke_fs_scope,
+    agent_list_fs_scopes,
     agent_get_audit_log,
     agent_verify_audit_integrity,
+    agent_get_audit_integrity_status,
     agent_get_whitelisted_apps,
     agent_list_mcp_tools,
     agent_register_mcp_server,
@@ -881,6 +928,122 @@ struct LlmChatRequest {
     timeout_ms: Option<u64>,
 }
 
+static CHAT_STREAMS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<()>>>> = std::sync::OnceLock::new();
+
+fn chat_streams() -> &'static std::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<()>>> {
+    CHAT_STREAMS.get_or_init(Default::default)
+}
+
+async fn with_chat_stream<F>(id: String, work: F) -> Result<serde_json::Value, String>
+where F: std::future::Future<Output = Result<serde_json::Value, String>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    chat_streams().lock().map_err(|e| e.to_string())?.insert(id.clone(), tx);
+    let result = tokio::select! {
+        result = work => result,
+        _ = rx => Err("Запрос отменён".into()),
+    };
+    if let Ok(mut streams) = chat_streams().lock() { streams.remove(&id); }
+    result
+}
+
+#[tauri::command]
+fn jarvis_cancel_stream(id: String) {
+    if let Ok(mut streams) = chat_streams().lock() {
+        if let Some(sender) = streams.remove(&id) { let _ = sender.send(()); }
+    }
+}
+
+#[tauri::command]
+async fn jarvis_ollama_stream(id: String, url: String, body: serde_json::Value, on_chunk: tauri::ipc::Channel<String>) -> Result<serde_json::Value, String> {
+    with_chat_stream(id, ollama_stream_inner(url, body, on_chunk)).await
+}
+
+async fn ollama_stream_inner(
+    url: String,
+    body: serde_json::Value,
+    on_chunk: tauri::ipc::Channel<String>,
+) -> Result<serde_json::Value, String> {
+    let parsed = reqwest::Url::parse(&url).map_err(|e| e.to_string())?;
+    if parsed.scheme() != "http" || !matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")) {
+        return Err("Потоковая Ollama должна использовать локальный адрес".into());
+    }
+    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(180))
+        .build().map_err(|e| e.to_string())?;
+    let mut response = client.post(parsed).json(&body).send().await.map_err(|e| e.to_string())?;
+    if !response.status().is_success() {
+        let status = response.status();
+        return Err(format!("HTTP {}: {}", status, response.text().await.unwrap_or_default()));
+    }
+    let mut buffer = Vec::<u8>::new();
+    let mut content = String::new();
+    let mut final_data = serde_json::json!({});
+    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+        buffer.extend_from_slice(&chunk);
+        while let Some(end) = buffer.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = buffer.drain(..=end).collect();
+            if line.iter().all(|b| b.is_ascii_whitespace()) { continue; }
+            let data: serde_json::Value = serde_json::from_slice(&line).map_err(|e| e.to_string())?;
+            if let Some(error) = data.get("error").and_then(|v| v.as_str()) { return Err(error.into()); }
+            if let Some(delta) = data["message"]["content"].as_str() {
+                content.push_str(delta);
+                if !delta.is_empty() { on_chunk.send(delta.to_string()).map_err(|e| e.to_string())?; }
+            }
+            if data["done"].as_bool() == Some(true) { final_data = data; }
+        }
+    }
+    if !buffer.iter().all(|b| b.is_ascii_whitespace()) || final_data["done"].as_bool() != Some(true) {
+        return Err("Поток Ollama завершился до получения полного ответа".into());
+    }
+    final_data["message"] = serde_json::json!({ "role": "assistant", "content": content });
+    Ok(final_data)
+}
+
+#[tauri::command]
+async fn jarvis_cloud_stream(id: String, req: LlmChatRequest, on_chunk: tauri::ipc::Channel<String>) -> Result<serde_json::Value, String> {
+    with_chat_stream(id, cloud_stream_inner(req, on_chunk)).await
+}
+
+async fn cloud_stream_inner(
+    req: LlmChatRequest,
+    on_chunk: tauri::ipc::Channel<String>,
+) -> Result<serde_json::Value, String> {
+    if !req.url.starts_with("https://") { return Err("Ожидается HTTPS URL".into()); }
+    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(180))
+        .build().map_err(|e| e.to_string())?;
+    let mut builder = client.post(&req.url).json(&req.body);
+    for (key, value) in req.headers { builder = builder.header(key, value); }
+    let mut response = builder.send().await.map_err(|e| e.to_string())?;
+    if !response.status().is_success() {
+        let status = response.status();
+        return Err(format!("HTTP {}: {}", status, response.text().await.unwrap_or_default()));
+    }
+    let mut buffer = Vec::<u8>::new();
+    let mut content = String::new();
+    let mut finished = false;
+    let mut usage = serde_json::Value::Null;
+    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+        buffer.extend_from_slice(&chunk);
+        while let Some(end) = buffer.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = buffer.drain(..=end).collect();
+            let line = std::str::from_utf8(&line).map_err(|e| e.to_string())?.trim();
+            let Some(data) = line.strip_prefix("data:") else { continue; };
+            let data = data.trim();
+            if data == "[DONE]" { finished = true; continue; }
+            if data.is_empty() { continue; }
+            let value: serde_json::Value = serde_json::from_str(data).map_err(|e| e.to_string())?;
+            if let Some(error) = value.get("error") { return Err(error.to_string()); }
+            if !value["usage"].is_null() { usage = value["usage"].clone(); }
+            if !value["choices"][0]["finish_reason"].is_null() { finished = true; }
+            if let Some(delta) = value["choices"][0]["delta"]["content"].as_str() {
+                content.push_str(delta);
+                if !delta.is_empty() { on_chunk.send(delta.to_string()).map_err(|e| e.to_string())?; }
+            }
+        }
+    }
+    if !finished { return Err("Облачный поток завершился преждевременно".into()); }
+    Ok(serde_json::json!({ "choices": [{ "message": { "role": "assistant", "content": content } }], "usage": usage }))
+}
+
 #[tauri::command]
 async fn jarvis_llm_request(req: LlmChatRequest) -> Result<serde_json::Value, String> {
     if !req.url.starts_with("https://")
@@ -903,7 +1066,24 @@ async fn jarvis_llm_request(req: LlmChatRequest) -> Result<serde_json::Value, St
     for (k, v) in &req.headers {
         builder = builder.header(k, v);
     }
-    let resp = builder.send().await.map_err(|e| e.to_string())?;
+    let resp = builder.send().await.map_err(|e| {
+        if e.is_timeout() {
+            "Истекло время ожидания HTTP-ответа".to_string()
+        } else if e.is_connect() {
+            use std::error::Error;
+            let mut cause = e.source();
+            let mut dns = false;
+            while let Some(err) = cause {
+                let message = err.to_string().to_lowercase();
+                dns |= message.contains("dns") || message.contains("no such host") || message.contains("no such host is known");
+                cause = err.source();
+            }
+            if dns { "Не удалось разрешить имя сервера (DNS)".to_string() }
+            else { "Не удалось установить HTTP-соединение с сервером".to_string() }
+        } else {
+            "Не удалось отправить HTTP-запрос".to_string()
+        }
+    })?;
     let status = resp.status();
     let text = resp.text().await.map_err(|e| e.to_string())?;
     if !status.is_success() {
@@ -1044,21 +1224,66 @@ async fn jarvis_find_app(query: String) -> Result<Vec<AppCandidate>, String> {
 
 #[tauri::command]
 async fn jarvis_launch_registered_app(exe_path: String, display_name: String) -> Result<String, String> {
-    if !std::path::Path::new(&exe_path).exists() {
-        return Err(format!("Файл '{}' не существует на диске.", exe_path));
+    let trimmed = exe_path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err("FS_SCOPE_INVALID_PATH: путь к приложению пуст или некорректен.".into());
     }
+    let path_obj = std::path::Path::new(trimmed);
+    if path_obj.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return Err("FS_SCOPE_TRAVERSAL: обнаружен path traversal ('..')".into());
+    }
+    let canonical = std::fs::canonicalize(path_obj)
+        .map_err(|_| format!("Файл '{}' не существует на диске.", exe_path))?;
+    let is_exe = canonical
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("exe"))
+        .unwrap_or(false);
+    if !is_exe || !canonical.is_file() {
+        return Err("APP_NOT_ALLOWED: разрешён запуск только существующих .exe файлов.".into());
+    }
+    // Verify the executable is either registered in Windows App Paths or inside a user-granted scope.
+    let mut allowed = jarvis::agent::FS_SCOPES
+        .validate_path(&canonical.to_string_lossy(), jarvis::agent::FsPermission::Read, true)
+        .is_ok();
+    #[cfg(target_os = "windows")]
+    if !allowed {
+        use winreg::enums::*;
+        use winreg::RegKey;
+        for hive in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+            if let Ok(app_paths) = RegKey::predef(hive).open_subkey(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths") {
+                for name in app_paths.enum_keys().flatten() {
+                    if let Ok(sub) = app_paths.open_subkey(&name) {
+                        if let Ok(reg_path) = sub.get_value::<String, _>("") {
+                            if let Ok(reg_canon) = std::fs::canonicalize(reg_path.trim().trim_matches('"')) {
+                                if reg_canon == canonical {
+                                    allowed = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if allowed { break; }
+        }
+    }
+    if !allowed {
+        return Err("APP_NOT_ALLOWED: приложение не найдено в реестре App Paths и не входит в разрешённую область.".into());
+    }
+    let exe_to_run = canonical.to_string_lossy().to_string();
     let task = tokio::task::spawn_blocking(move || {
         #[cfg(target_os = "windows")]
         {
             use std::os::windows::process::CommandExt;
             std::process::Command::new("cmd")
-                .args(["/c", "start", "", &exe_path])
+                .args(["/c", "start", "", &exe_to_run])
                 .creation_flags(0x08000000)
                 .spawn()
         }
         #[cfg(not(target_os = "windows"))]
         {
-            std::process::Command::new(&exe_path).spawn()
+            std::process::Command::new(&exe_to_run).spawn()
         }
     });
 
@@ -2066,8 +2291,9 @@ fn dir_size_shallow_estimate(path: &std::path::Path) -> u64 {
 
 #[tauri::command]
 async fn scan_directory_sizes(path: String) -> Result<Vec<DirNode>, String> {
+    let scoped = jarvis::agent::FS_SCOPES.validate_path(&path, jarvis::agent::FsPermission::Read, true)?;
     tokio::task::spawn_blocking(move || {
-        let entries = std::fs::read_dir(&path).map_err(|e| e.to_string())?;
+        let entries = std::fs::read_dir(&scoped).map_err(|e| e.to_string())?;
         let mut nodes = Vec::new();
         for entry in entries.flatten() {
             let meta = entry.metadata().map_err(|e| e.to_string())?;
@@ -2120,13 +2346,14 @@ fn hash_prefix(path: &std::path::Path, bytes: usize) -> Option<String> {
 
 #[tauri::command]
 async fn find_duplicate_files(root: String) -> Result<Vec<DuplicateGroup>, String> {
+    let scoped = jarvis::agent::FS_SCOPES.validate_path(&root, jarvis::agent::FsPermission::Read, true)?;
     tokio::task::spawn_blocking(move || {
         use std::collections::HashMap;
         use walkdir::WalkDir;
 
         // Phase 1 — Grouping by size (metadata only, no content read)
         let mut by_size: HashMap<u64, Vec<std::path::PathBuf>> = HashMap::new();
-        for entry in WalkDir::new(&root).into_iter().filter_map(|e| e.ok()) {
+        for entry in WalkDir::new(&scoped).into_iter().filter_map(|e| e.ok()) {
             if let Ok(meta) = entry.metadata() {
                 if meta.is_file() && meta.len() > 0 {
                     by_size.entry(meta.len()).or_default().push(entry.into_path());
@@ -2450,6 +2677,8 @@ async fn search_files_by_name(
     limit: Option<usize>,
     mft_state: State<'_, FilenameIndexState>,
 ) -> Result<Vec<FileEntry>, String> {
+    let scoped = jarvis::agent::FS_SCOPES.validate_path(&root, jarvis::agent::FsPermission::Read, true)?;
+    let root = scoped.to_string_lossy().to_string();
     let drive_char = root.chars().next().unwrap_or('C').to_ascii_uppercase();
     let is_indexed = {
         if let Ok(volumes) = mft_state.indexed_volumes.read() {
@@ -2740,6 +2969,7 @@ async fn search_files_by_content(
     extension_filter: Option<String>,
     limit: Option<usize>,
 ) -> Result<Vec<ContentSearchMatch>, String> {
+    let scoped = jarvis::agent::FS_SCOPES.validate_path(&root, jarvis::agent::FsPermission::Read, true)?;
     let q = query.to_lowercase();
     let max = limit.unwrap_or(120);
 
@@ -2756,7 +2986,7 @@ async fn search_files_by_content(
         ];
         let doc_extensions = ["pdf", "docx", "xlsx", "pptx", "odt", "ods", "odp"];
 
-        for entry in WalkDir::new(&root).into_iter().filter_map(|e| e.ok()) {
+        for entry in WalkDir::new(&scoped).into_iter().filter_map(|e| e.ok()) {
             if matches.len() >= max {
                 break;
             }
@@ -2885,6 +3115,7 @@ async fn index_folder_for_content(
     app: tauri::AppHandle,
     root: String,
 ) -> Result<usize, String> {
+    let scoped = jarvis::agent::FS_SCOPES.validate_path(&root, jarvis::agent::FsPermission::Read, true)?;
     use walkdir::WalkDir;
     use tantivy::doc;
     use tauri::Emitter;
@@ -2898,7 +3129,7 @@ async fn index_folder_for_content(
         let extension_field = state.extension_field;
         let modified_ms_field = state.modified_ms_field;
 
-        let files: Vec<_> = WalkDir::new(&root)
+        let files: Vec<_> = WalkDir::new(&scoped)
             .into_iter()
             .filter_map(|e| e.ok())
             .filter(|e| e.file_type().is_file())
@@ -3048,28 +3279,30 @@ fn get_content_index_stats(state: State<'_, ContentIndexState>) -> ContentIndexS
 
 #[tauri::command]
 async fn open_path_in_explorer(path: String) -> Result<(), String> {
+    let scoped = jarvis::agent::FS_SCOPES.validate_path(&path, jarvis::agent::FsPermission::Read, true)?;
     #[cfg(target_os = "windows")]
     {
         std::process::Command::new("explorer")
-            .args(["/select,", &path])
+            .args(["/select,", &scoped.to_string_lossy()])
             .spawn()
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = path;
+        let _ = scoped;
         Ok(())
     }
 }
 
 #[tauri::command]
 async fn open_file_externally(path: String) -> Result<(), String> {
+    let scoped = jarvis::agent::FS_SCOPES.validate_path(&path, jarvis::agent::FsPermission::Read, true)?;
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         std::process::Command::new("cmd")
-            .args(["/c", "start", "", &path])
+            .args(["/c", "start", "", &scoped.to_string_lossy()])
             .creation_flags(0x08000000)
             .spawn()
             .map(|_| ())
@@ -3077,7 +3310,7 @@ async fn open_file_externally(path: String) -> Result<(), String> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = path;
+        let _ = scoped;
         Ok(())
     }
 }
@@ -3182,6 +3415,36 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 background_system_refresh_loop(handle).await;
             });
+            tauri::async_runtime::spawn(async {
+                use std::time::{SystemTime, UNIX_EPOCH};
+                let _ = crate::jarvis::tasks::tasks_recover();
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    let now = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs();
+                    let due_ids = crate::jarvis::tasks::TASK_MANAGER.due_task_ids(now);
+                    for task_id in due_ids {
+                        let _ = tokio::task::spawn_blocking(move || {
+                            crate::jarvis::tasks::TASK_MANAGER
+                                .run_now(&crate::jarvis::tools::TOOL_REGISTRY, &task_id)
+                        })
+                        .await;
+                    }
+                }
+            });
+            tauri::async_runtime::spawn(async {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    if let Ok(mut stt) = crate::voice::STT_STATE.try_lock() {
+                        stt.check_idle_unload();
+                    }
+                    if let Ok(mut tts) = crate::voice::TTS_ENGINE.try_lock() {
+                        tts.check_idle_unload();
+                    }
+                }
+            });
             // Seed initial intent index in background so the window opens immediately
             let init_handle = app.handle().clone();
             tauri::async_runtime::spawn_blocking(move || {
@@ -3197,6 +3460,14 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            jarvis::long_term_memory::memory_remember,
+            jarvis::long_term_memory::memory_read,
+            jarvis::long_term_memory::memory_update,
+            jarvis::long_term_memory::memory_forget,
+            jarvis::long_term_memory::memory_search,
+            jarvis::long_term_memory::memory_list,
+            jarvis::long_term_memory::memory_export,
+            jarvis::long_term_memory::memory_import,
             get_system_info,
             get_network_stats,
             get_processes,
@@ -3212,6 +3483,9 @@ pub fn run() {
             jarvis_open_system_app,
             jarvis_lock_screen,
             jarvis_llm_request,
+            jarvis_ollama_stream,
+            jarvis_cloud_stream,
+            jarvis_cancel_stream,
             jarvis_dev_provider_keys,
             jarvis_whisper_transcribe,
             jarvis_find_app,
@@ -3275,12 +3549,51 @@ pub fn run() {
             brain_get_configured_providers,
             brain_get_memory_status,
             brain_check_online,
+            // Stage 10: Integration Manager & MCP
+            integrations_list,
+            integrations_register,
+            integrations_set_enabled,
+            integrations_set_secret,
+            integrations_revoke,
+            integrations_discover_mcp_tools,
+            integrations_approve_mcp_tool,
+            // Stage 9: Background Tasks & Scheduler
+            tasks_list,
+            tasks_create,
+            tasks_pause,
+            tasks_resume,
+            tasks_cancel,
+            tasks_run_now,
+            tasks_revoke_scopes,
+            tasks_recover,
+            // Stage 8: Plugin Manager
+            plugins_list,
+            plugins_preview_install,
+            plugins_install,
+            plugins_set_enabled,
+            plugins_update,
+            plugins_uninstall,
+            // Stage 7: Multi-Agent System / Subagents
+            agents_list_roles,
+            agents_delegate_task,
+            agents_cancel_task,
+            agents_check_conflicts,
+            // Stage 2: Unified Tool Registry & Validation
+            tools_list,
+            tools_get,
+            tools_validate,
             // Stage 3: Agent Core & Guard & Audit & MCP
             agent_execute_action,
+            agent_execute_tool_call,
+            agent_cancel_execution,
             agent_confirm_action,
             agent_cancel_action,
+            agent_grant_fs_scope,
+            agent_revoke_fs_scope,
+            agent_list_fs_scopes,
             agent_get_audit_log,
             agent_verify_audit_integrity,
+            agent_get_audit_integrity_status,
             agent_get_whitelisted_apps,
             agent_list_mcp_tools,
             agent_register_mcp_server,
@@ -3310,8 +3623,10 @@ pub fn run() {
             voice_tts_stop,
             voice_tts_is_speaking,
             voice_barge_in_check,
+            voice_barge_in_configure,
             voice_barge_in_set_enabled,
             voice_barge_in_get_stats,
+            voice_barge_in_reset_stats,
             voice_clone_compare_backends,
             voice_clone_enroll,
             voice_clone_synthesize,

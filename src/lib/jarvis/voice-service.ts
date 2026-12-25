@@ -149,14 +149,20 @@ export class VoiceService {
 
   constructor(config: VoiceServiceConfig) {
     this.config = config;
-    void this.loadConfiguredLocalModel().catch(() => {});
   }
 
   get state(): JarvisState { return this._state; }
 
   updateConfig(config: Partial<VoiceServiceConfig>) {
+    const previousMode = this.config.sttMode;
     this.config = { ...this.config, ...config };
-    void this.loadConfiguredLocalModel().catch(() => {});
+    if (isTauriRuntime && previousMode !== 'cloud' && this.config.sttMode === 'cloud') {
+      this.localSttModelSignature = null;
+      void (this.localSttModelLoadPromise ?? Promise.resolve()).catch(() => {})
+        .then(() => import('@tauri-apps/api/core'))
+        .then(({ invoke }) => invoke('voice_unload_model'))
+        .catch(() => {});
+    }
     getJarvisTTS({
       ttsVoice: this.config.ttsVoice,
       ttsRate: this.config.ttsRate,
@@ -210,7 +216,7 @@ export class VoiceService {
   }
 
   private async loadConfiguredLocalModel(): Promise<void> {
-    if (!isTauriRuntime) return;
+    if (!isTauriRuntime || this.config.sttMode === 'cloud') return;
     if (this.localSttModelLoadPromise) return this.localSttModelLoadPromise;
 
     const model = await this.resolveLocalModelPaths();
@@ -218,7 +224,10 @@ export class VoiceService {
 
     const lang = (this.config.language || 'ru-RU').split('-')[0];
     const signature = [model.modelPath, model.encoderPath, model.decoderPath, model.tokensPath, lang].join('|');
-    if (signature === this.localSttModelSignature) return;
+    if (signature === this.localSttModelSignature) {
+      const { invoke } = await import('@tauri-apps/api/core');
+      if (await invoke<boolean>('voice_is_model_loaded')) return;
+    }
     this.localSttModelSignature = signature;
 
     this.localSttModelLoadPromise = import('@tauri-apps/api/core').then(({ invoke }) => invoke('voice_load_model', {
@@ -551,9 +560,7 @@ export class VoiceService {
         const lang = (this.config.language || 'ru-RU').split('-')[0];
         const model = this.config.localSttModel;
         const explicitLocalModel = Boolean(model?.encoderPath && model.decoderPath && model.tokensPath);
-        if (this.localSttModelLoadPromise) {
-          await this.localSttModelLoadPromise.catch(() => {});
-        }
+        await this.loadConfiguredLocalModel().catch(() => {});
         const transcription = await transcribeAudioBlob(
           audioBlob,
           this.config.cloudProviders,
